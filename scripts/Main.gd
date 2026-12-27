@@ -34,8 +34,8 @@ const CALLS := [
 const CALLER_LINES := ["Sign it before it happens.", "Call it. Lock it.", "No credit after the fact.", "Here it comes..."]
 const HYPE_LINES := ["CALLED IT!", "SOMEBODY SIGN THIS!", "ARE YOU SEEING THIS?!", "ORACLE ENERGY!"]
 const HYPE_LONGSHOT := ["LONG SHOT! GET THIS ON CAMERA!", "NOBODY SAW THAT COMING! EXCEPT YOU!"]
-const ARCHIVIST_RIGHT := ["Called it. Filed.", "Permanent record.", "Stamped and dated."]
-const ARCHIVIST_WRONG := ["All talk. Noted.", "No signature, no credit.", "Filed under 'nope'."]
+const ARCHIVIST_RIGHT := ["Filed.", "Permanent record.", "Stamped and dated."]   # = arch_right_01..03
+const ARCHIVIST_WRONG := ["Noted.", "Filed under 'nope.'", "The record does not lie."]   # = arch_wrong_01..03
 
 enum State { SPLASH, TITLE, COUNTDOWN, CALLING, REVEAL, RESULTS }
 var state := State.SPLASH
@@ -53,6 +53,8 @@ const DECK_MODES := ["MIXED", "VALORANT", "LEAGUE"]
 var deck: Array = []
 var deck_mode := 0
 var used := {}
+var recent_prompts: Array = []
+var results_ready := false
 var card_data := {}
 var btn_deck: Button
 
@@ -88,6 +90,7 @@ var btn_a: Button
 var btn_b: Button
 var panels := []        # per-player dictionaries of nodes
 var caller_img: TextureRect
+var caller_voice := "m"   # each round is hosted by one Caller; face and voice match
 var caller_bubble: Label
 var hype_img: TextureRect
 var hype_bubble: Label
@@ -102,8 +105,10 @@ var res_again: Button
 
 func _ready() -> void:
 	randomize()
+	auto = FileAccess.file_exists("res://data_local/autoplay.flag")
+	_t0 = Time.get_ticks_msec()
 	_setup_input()
-	for k in ["caller_m", "hype_m", "hype_f", "archivist_m", "archivist_f", "qr_site", "callit_wordmark", "hh_logo_square"]:
+	for k in ["caller_m", "caller_f", "hype_m", "hype_f", "archivist_m", "archivist_f", "qr_site", "callit_wordmark", "hh_logo_square"]:
 		tex[k] = load("res://art/%s.png" % k)
 	var bg := ColorRect.new()
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -135,7 +140,11 @@ func _deck_pool() -> Array:
 	var pool := []
 	for i in deck.size():
 		if (want == "" or deck[i]["game"] == want) and not used.has(i): pool.append(i)
-	return pool
+	# Rotate question types: skip any question type used in the last 3 cards while others remain.
+	var fresh := []
+	for i in pool:
+		if not recent_prompts.has(deck[i]["kind"]): fresh.append(i)
+	return fresh if fresh.size() > 0 else pool
 
 # ---------- input ----------
 func _setup_input() -> void:
@@ -152,6 +161,7 @@ func _unhandled_input(e: InputEvent) -> void:
 	idle = 0.0
 	if state == State.SPLASH:
 		_show_title(); return
+	if state == State.RESULTS and not results_ready: return
 	if state == State.TITLE or state == State.RESULTS:
 		if e.is_action("start2"): _start_round(2)
 		elif e.is_action("start"): _start_round(1)
@@ -277,7 +287,7 @@ func _build_title() -> void:
 	var tag := _label(40, Color.WHITE); tag.text = "Call it before the reveal.  60 seconds.  Prove it."; tag.size = Vector2(1100, 50)
 	_place(tag, title_layer, Vector2(410, 235))
 	var hype := _img("hype_f", 470); _place(hype, title_layer, Vector2(20, 440))
-	var caller := _img("caller_m", 520); _place(caller, title_layer, Vector2(250, 330))
+	var caller := _img("caller_f", 520); _place(caller, title_layer, Vector2(305, 330))   # title = female Crew, splash = male Crew
 	btn_1p = _button(Color("1fa855"), 560, 130, 54); btn_1p.text = "1 PLAYER"
 	btn_2p = _button(Color("d4532b"), 560, 130, 54); btn_2p.text = "2 PLAYER VERSUS"
 	btn_1p.pressed.connect(func(): _start_round(1))
@@ -424,6 +434,7 @@ func _show_only(layer: Control) -> void:
 
 func _run_splash() -> void:
 	state = State.SPLASH
+	_log("screen", "Splash: HH logo + presents")
 	_show_only(splash_layer)
 	var pres: Control = splash_layer.get_node("presents")
 	var big: Control = splash_layer.get_node("big")
@@ -432,16 +443,22 @@ func _run_splash() -> void:
 	await get_tree().create_timer(2.2).timeout
 	if state != State.SPLASH: return
 	pres.visible = false; big.visible = true; big.modulate.a = 0.0
+	_log("screen", "Splash: CALL-IT wordmark + Crew")
 	_music_to("music_attract")
-	_play(["caller_attract_01", "caller_attract_02", "caller_attract_03"])
+	_play(["caller_attract_01", "caller_attract_02", "caller_attract_03"], "m")
 	create_tween().tween_property(big, "modulate:a", 1.0, 0.5)
 	shake = 10.0
 	_sfx("called")
 	await get_tree().create_timer(4.5).timeout
 	if state == State.SPLASH: _show_title()
+	if auto and state == State.TITLE:
+		await get_tree().create_timer(1.0).timeout
+		_log("input", "Start 2-player round", "autoplay", "bots")
+		_start_round(2)
 
 func _show_title() -> void:
 	state = State.TITLE
+	_log("screen", "Title screen")
 	idle = 0.0
 	_show_only(title_layer)
 	board_lbl.text = _leaderboard_text()
@@ -462,7 +479,9 @@ func _start_round(n: int) -> void:
 	players = n
 	state = State.COUNTDOWN
 	round_no = 0
+	_log("screen", "Round start / countdown", "%d player(s)" % n)
 	used = {}
+	recent_prompts = []
 	score = [0, 0]; shown = [0.0, 0.0]; streak = [0, 0]; best = [0, 0]
 	time_left = ROUND_SECONDS
 	_show_only(game_layer)
@@ -472,14 +491,17 @@ func _start_round(n: int) -> void:
 		panels[p]["stamp"].visible = false
 	card.visible = false
 	clock_lbl.text = ""
+	caller_voice = "f" if randi() % 2 == 1 else "m"
+	caller_img.texture = tex["caller_f"] if caller_voice == "f" else tex["caller_m"]
+	_log("visual", "Round host", "female Caller" if caller_voice == "f" else "male Caller", "Caller")
 	_say(caller_bubble, "Get ready to CALL IT!" if players == 1 else "Two callers. One truth. Lock in secret!")
 	_music_to("music_round")
-	_play(["caller_countdown"])
+	_play(["caller_countdown"], caller_voice)
 	for c in ["3", "2", "1"]:
 		_sfx("tick")
-		await _flash(c, GOLD, 0.7)
+		await _flash(c, GOLD, 1.0)
 	_sfx("tick", 1.5)
-	await _flash("GO!", GREEN, 0.5)
+	await _flash("GO!", GREEN, 0.8)
 	card.visible = true
 	_update_huds()
 	_next_call()
@@ -493,12 +515,14 @@ func _next_call() -> void:
 		var i: int = pool[randi() % pool.size()]
 		used[i] = true
 		card_data = deck[i]
+		recent_prompts.append(card_data["kind"])
+		if recent_prompts.size() > 3: recent_prompts.pop_front()
 		current = [card_data["prompt"], card_data["a"], card_data["b"], float(card_data["chance_a"])]
 		answer = int(card_data["answer"])
 	else:
 		current = CALLS[randi() % CALLS.size()]
 		answer = 0 if randf() < current[3] else 1
-	call_left = CALL_SECONDS if players == 1 else VS_CALL_SECONDS
+	call_left = minf(CALL_SECONDS if players == 1 else VS_CALL_SECONDS, maxf(time_left, 0.5))   # never run past the buzzer
 	pick = [-1, -1]
 	prompt_lbl.text = current[0]
 	if card_data.is_empty():
@@ -516,9 +540,12 @@ func _next_call() -> void:
 		panels[p]["a"].disabled = false; panels[p]["b"].disabled = false
 		panels[p]["status"].text = "Choosing..."
 		panels[p]["stamp"].visible = false
-	if round_no % 3 == 1: _say(caller_bubble, CALLER_LINES[randi() % CALLER_LINES.size()])
+	_call_t0 = Time.get_ticks_msec()
+	_log("card", "Card shown", "%s | A: %s (%d%%, +%d) | B: %s (%d%%, +%d) | answer: %s | %s" % [current[0], current[1], int(round(_chance(0)*100)), _payout(0), current[2], int(round(_chance(1)*100)), _payout(1), current[1 + answer], sub_lbl.text])
+	if auto: _bot_play(round_no)
+	if round_no % 3 == 1 and not (_vo and _vo.playing): _say(caller_bubble, CALLER_LINES[randi() % CALLER_LINES.size()])
 	_play(["sfx_card_pop"])
-	if round_no % 3 == 1: _play(["caller_pre_01", "caller_pre_02", "caller_pre_03", "caller_pre_04", "caller_pre_05"])
+	if round_no % 3 == 1 and not (_vo and _vo.playing): _play(["caller_pre_01", "caller_pre_02", "caller_pre_03", "caller_pre_04", "caller_pre_05"], caller_voice)
 	card.reset_size()
 	card.call_deferred("reset_size")
 	card.position.x = 560
@@ -534,7 +561,7 @@ func _lock(p: int, choice: int) -> void:
 	pick[p] = choice
 	panels[p]["status"].text = "LOCKED IN ✓"
 	_play(["sfx_lock_in"])
-	if pick[0] == -1 or pick[1] == -1: _play(["caller_lock_p%d" % (p + 1)])
+	if pick[0] == -1 or pick[1] == -1: _play(["caller_lock_p%d" % (p + 1)], caller_voice)
 	panels[p]["a"].disabled = true; panels[p]["b"].disabled = true
 	if pick[0] != -1 and pick[1] != -1: _reveal()
 
@@ -549,6 +576,7 @@ func _mult(p: int) -> int:
 
 func _reveal() -> void:
 	state = State.REVEAL
+	_log("reveal", "Reveal", "answer: %s" % current[1 + answer])
 	btn_a.disabled = true; btn_b.disabled = true
 	var result: String = current[1 + answer]
 	var n: int = players
@@ -558,7 +586,7 @@ func _reveal() -> void:
 		var ok: bool = pick[p] == answer
 		right.append(ok)
 		if ok and _chance(pick[p]) <= 0.3: any_long = true
-	var steal: bool = n == 2 and right[0] != right[1]
+	var steal: bool = n == 2 and right[0] != right[1] and pick[0] != -1 and pick[1] != -1   # a timeout is not outplayed
 	for p in n:
 		if right[p]:
 			var pts: int = _payout(pick[p]) * _mult(p) + (STEAL_BONUS if steal else 0)
@@ -574,49 +602,81 @@ func _reveal() -> void:
 		if n == 2: _stamp(panels[p]["stamp"], right[p])
 	prompt_lbl.text = "It was  %s" % result
 	var someone_right: bool = right.has(true)
+	for p in n:
+		_log("score", "Player %d %s" % [p + 1, "RIGHT" if right[p] else ("TIMED OUT" if pick[p] == -1 else "WRONG")], "score %d, streak %d, x%d%s" % [score[p], streak[p], _mult(p), "  STEAL" if steal and right[p] else ""], "P%d" % (p + 1))
+	var big := false
 	if someone_right:
 		shake = 22.0 if any_long else 9.0
 		bg_mat.set_shader_parameter("pulse", 1.0)
 		confetti.position = size / 2
 		confetti.amount = 260 if any_long else 140
 		confetti.restart()
+		_log("visual", "Confetti + screen shake + background pulse", "%d particles, shake %d" % [confetti.amount, int(shake)])
 		_sfx("called", 1.0 if any_long else 1.1)
-		var line: String = HYPE_LONGSHOT[randi() % HYPE_LONGSHOT.size()] if any_long else HYPE_LINES[randi() % HYPE_LINES.size()]
-		if steal: line = "PLAYER %d STEALS IT!" % (right.find(true) + 1)
-		var cues: Array = []
-		if steal: cues = ["hype_steal_p%d" % (right.find(true) + 1)]; _play(["sfx_steal"])
-		elif any_long: cues = ["hype_long_01", "hype_long_02", "hype_long_03"]; _play(["sfx_crowd_ohh"])
-		elif n == 2 and right[0] and right[1]: cues = ["hype_both_right"]
-		elif n == 1 and streak[0] in [3, 6, 9]: cues = ["hype_streak%d" % streak[0]]
-		else: cues = ["hype_right_01", "hype_right_02", "hype_right_03", "hype_right_04", "hype_right_05"]
-		_play(["sfx_confetti_pop"])
-		_hype_after(line, cues)   # Archivist stamps first, Hype Man follows a beat later
+		var milestone: bool = n == 1 and streak[0] in [3, 6, 9]
+		big = steal or any_long or milestone
+		if big:
+			# Big moment: the Hype Man owns it (one voice), Archivist stays quiet.
+			var line: String = HYPE_LONGSHOT[randi() % HYPE_LONGSHOT.size()] if any_long else HYPE_LINES[randi() % HYPE_LINES.size()]
+			var cues: Array = []
+			if steal:
+				line = "PLAYER %d STEALS IT!" % (right.find(true) + 1)
+				cues = ["hype_steal_p%d" % (right.find(true) + 1)]; _play(["sfx_steal"])
+			elif any_long:
+				cues = ["hype_long_01", "hype_long_02", "hype_long_03"]; _play(["sfx_crowd_ohh"])
+			else:
+				cues = ["hype_streak%d" % streak[0]]
+			_play(["sfx_confetti_pop"])
+			_hype_after(line, cues)
 	else:
 		shake = 6.0
+		_log("visual", "Small screen shake", "shake 6")
 		_sfx("missed")
-		_play(["arch_both_wrong"] if n == 2 else ["arch_wrong_01", "arch_wrong_02", "arch_wrong_03"])
-	_archivist(ARCHIVIST_RIGHT[randi() % 3] if (someone_right and n == 1) else ARCHIVIST_WRONG[randi() % 3] if not someone_right else "Verdict filed.")
+	# Ordinary result: Archivist only (popup + one stamp line). Big moments: Hype Man only.
+	if not big:
+		# The Archivist says exactly what her bubble shows: one line per ordinary reveal.
+		if n == 1:
+			if right[0]: _archivist("Called it.", "arch_calledit")
+			elif pick[0] == -1: _archivist("Too slow. No signature, no credit.", "arch_tooslow")
+			else: _archivist("All talk.", "arch_alltalk")
+		elif not someone_right:
+			_archivist("Both of you. All talk.", "arch_both_wrong")
+		else:
+			var k := randi() % 3
+			_archivist(ARCHIVIST_RIGHT[k], "arch_right_0%d" % (k + 1))
 	if n == 1:
 		sub_lbl.text = ("+%d   ·   Streak %d" % [_payout(answer) * _mult(0), streak[0]]) if right[0] else "Streak reset"
 		var word := "CALLED IT" if right[0] else ("TOO SLOW" if pick[0] == -1 else "ALL TALK")
 		_flash(word, (GOLD if any_long else GREEN) if right[0] else RED, REVEAL_SECONDS, true)
 		_play(["sfx_stamp_slam_big"] if any_long else ["sfx_stamp_slam"])
-		_play(["arch_calledit"] if right[0] else (["arch_tooslow"] if pick[0] == -1 else ["arch_alltalk"]))
 	else:
 		sub_lbl.text = "Both called it!" if right[0] and right[1] else ("Both all talk." if not someone_right else "Only one called it...")
 	_update_huds()
 	await get_tree().create_timer(REVEAL_SECONDS).timeout
-	if time_left <= 0.0: _end_round()
+	if time_left <= 3.0: _end_round()   # too little time for a fair card: go straight to the finish
 	else: _next_call()
 
 func _end_round() -> void:
 	state = State.RESULTS
+	results_ready = false   # ignore Start presses until the results have landed
+	idle = -10.0
+	# Beat 1: let the last line finish, then a clean "TIME!" with the music ducking out.
+	while _vo and _vo.playing: await get_tree().process_frame
+	_log("visual", "Round over beat", "music fades, TIME!")
+	if _music: create_tween().tween_property(_music, "volume_db", -40.0, 0.8)
+	if sfx.has("called") and sfx["called"].playing: create_tween().tween_property(sfx["called"], "volume_db", -40.0, 0.4)
+	_sfx("tick", 0.8)
+	await _flash("TIME!", RED, 1.2)
+	if sfx.has("called"): sfx["called"].stop(); sfx["called"].volume_db = 0.0
+	if _music: _music.stop(); _music.volume_db = -8.0
+	await get_tree().create_timer(0.3).timeout
+	_log("screen", "Results screen")
 	_show_only(results_layer)
 	var board := _load_board()
 	for p in players: board.append(score[p])
 	board.sort(); board.reverse()
 	board = board.slice(0, 5)
-	_save_board(board)
+	if not auto: _save_board(board)   # bot playtests never touch the Hall of Records
 	res_title.add_theme_color_override("font_color", GOLD)
 	if players == 1:
 		var top: bool = score[0] > 0 and score[0] >= int(board[0])
@@ -632,16 +692,31 @@ func _end_round() -> void:
 			res_title.add_theme_color_override("font_color", BLUE.lightened(0.3) if w == 0 else RED.lightened(0.2))
 			res_sub.text = "%d  –  %d\nPlayer %d takes home the All Talk Award." % [score[0], score[1], 2 - w]
 	res_board.text = "HALL OF RECORDS\n" + _leaderboard_text(false)
-	_music_to("music_results")
+	# Beat 2: fanfare + confetti with the title. Beat 3: one award line. Beat 4: results music.
 	_play(["sfx_results_fanfare"])
-	_play(["arch_oracle"] if res_title.text.contains("ORACLE") else ["arch_alltalk_award"] if res_title.text.contains("ALL TALK") else ["hype_again"])
 	res_again.text = "PLAY AGAIN"
 	confetti.position = size / 2
 	confetti.amount = 300
 	confetti.restart()
+	await get_tree().create_timer(1.4).timeout
+	results_ready = true
+	await get_tree().create_timer(1.0).timeout   # award line lands on the fanfare's tail, not over its peak
+	if state != State.RESULTS: return
+	_play(["arch_oracle"] if res_title.text.contains("ORACLE") else ["arch_alltalk_award"] if res_title.text.contains("ALL TALK") else ["arch_tie"] if res_title.text.contains("DEAD EVEN") else ["hype_again"])
+	while _vo and _vo.playing: await get_tree().process_frame
+	if state != State.RESULTS: return
+	_music_to("music_results")
+	_log("visual", "Results title", res_title.text + " | " + res_sub.text)
+	_log("visual", "Confetti", "300 particles")
+	if auto:
+		await get_tree().create_timer(4.0).timeout
+		_log("system", "Log end")
+		_write_log()
+		get_tree().quit()
 
 # ---------- crew + fx ----------
 func _say(bubble: Label, txt: String) -> void:
+	_log("visual", "Speech bubble", txt, "Caller" if bubble == caller_bubble else ("Hype Man" if bubble == hype_bubble else "Archivist"), 2.65)
 	bubble.text = txt
 	bubble.visible = true
 	bubble.modulate.a = 0.0
@@ -650,8 +725,11 @@ func _say(bubble: Label, txt: String) -> void:
 	t.tween_interval(2.2)
 	t.tween_property(bubble, "modulate:a", 0.0, 0.3)
 
-func _hype(txt: String) -> void:
-	hype_img.texture = tex["hype_m"] if randi() % 2 == 0 else tex["hype_f"]
+func _hype(txt: String, cues := []) -> void:
+	var fem := randi() % 2 == 1
+	hype_img.texture = tex["hype_f"] if fem else tex["hype_m"]
+	if cues.size() > 0: _play(cues, "f" if fem else "m")   # the voice matches the face
+	_log("visual", "Hype Man slides in", "male" if hype_img.texture == tex["hype_m"] else "female", "Hype Man", 1.55)
 	var t := create_tween()
 	t.tween_property(hype_img, "position:x", 1480.0, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	t.tween_interval(1.1)
@@ -659,13 +737,15 @@ func _hype(txt: String) -> void:
 	_say(hype_bubble, txt)
 
 func _hype_after(line: String, cues: Array) -> void:
-	await get_tree().create_timer(1.1).timeout
+	await get_tree().create_timer(0.3).timeout
 	if state != State.REVEAL and state != State.CALLING: return
-	_hype(line)
-	_play(cues)
+	_hype(line, cues)
 
-func _archivist(txt: String) -> void:
-	arch_img.texture = tex["archivist_m"] if randi() % 2 == 0 else tex["archivist_f"]
+func _archivist(txt: String, cue := "") -> void:
+	var fem := randi() % 2 == 1
+	arch_img.texture = tex["archivist_f"] if fem else tex["archivist_m"]
+	if cue != "": _play([cue], "f" if fem else "m")   # the voice matches the face
+	_log("visual", "Archivist pops up", "male" if arch_img.texture == tex["archivist_m"] else "female", "Archivist", 1.55)
 	var t := create_tween()
 	t.tween_property(arch_img, "position:y", 760.0, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	t.tween_interval(1.1)
@@ -675,6 +755,7 @@ func _archivist(txt: String) -> void:
 func _stamp(l: Label, ok: bool) -> void:
 	_play(["sfx_stamp_slam"])
 	l.text = "CALLED IT" if ok else "ALL TALK"
+	_log("visual", "Panel stamp", l.text, "P1" if l == panels[0]["stamp"] else "P2")
 	l.add_theme_color_override("font_color", GREEN if ok else RED)
 	l.visible = true
 	l.pivot_offset = l.size / 2
@@ -682,6 +763,7 @@ func _stamp(l: Label, ok: bool) -> void:
 	create_tween().tween_property(l, "scale", Vector2.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 func _flash(txt: String, col: Color, secs: float, stamp_style := false) -> void:
+	_log("visual", "Big center text", txt, "", secs)
 	reveal_lbl.text = txt
 	reveal_lbl.add_theme_color_override("font_color", col)
 	reveal_lbl.rotation = -0.12 if stamp_style else 0.0
@@ -711,13 +793,18 @@ func _cue(cue_name: String) -> AudioStream:
 	_cue_cache[cue_name] = found
 	return found
 
-func _play(names: Array) -> void:
+func _play(names: Array, voice := "") -> void:
 	var opts := []
 	for n in names:
-		if _cue(n): opts.append(n)
-		if _cue(n + "_f"): opts.append(n + "_f")   # female Crew takes, picked at random
+		if voice != "f" and _cue(n): opts.append(n)
+		if voice != "m" and _cue(n + "_f"): opts.append(n + "_f")   # female Crew takes
+	if opts.is_empty() and voice != "": _play(names); return   # no take in that voice: fall back to either
 	if opts.is_empty(): return
 	var pick_name: String = opts[randi() % opts.size()]
+	var is_vo := not pick_name.begins_with("sfx_")
+	var cut := ""
+	if is_vo and _vo and _vo.playing: cut = " (cuts off previous line)"
+	_log("audio", ("VO " if is_vo else "SFX ") + pick_name, cut.strip_edges(), "voice channel" if is_vo else "sfx", _cue(pick_name).get_length())
 	if not pick_name.begins_with("sfx_"):
 		# One voice channel: a new Crew line cuts off the previous one, so voices never stack.
 		if not _vo:
@@ -735,13 +822,15 @@ func _music_to(track: String) -> void:
 	var st := _cue(track)
 	if not _music:
 		_music = AudioStreamPlayer.new(); _music.volume_db = -8.0; add_child(_music)
-	if st == null or _music.stream == st: return
+	if st == null or (_music.stream == st and _music.playing): return
 	if st is AudioStreamOggVorbis: st.loop = track != "music_results"
 	_music.stream = st
 	_music.play()
+	_log("audio", "Music " + track, "", "music", st.get_length())
 
 func _sfx(cue: String, pitch := 1.0) -> void:
 	if sfx.has(cue):
+		_log("audio", "SFX " + cue, "pitch %.2f" % pitch, "sfx", sfx[cue].stream.get_length())
 		sfx[cue].pitch_scale = pitch
 		sfx[cue].play()
 
@@ -778,7 +867,9 @@ func _process(delta: float) -> void:
 		panels[p]["score"].text = "%d" % int(shown[p])
 	var was := time_left
 	time_left -= delta
-	if was > 10.0 and time_left <= 10.0: _play(["caller_final10"]); _play(["sfx_final10_alarm"])
+	if was > 10.0 and time_left <= 10.0:
+		_play(["sfx_final10_alarm"])
+		if not (_vo and _vo.playing): _play(["caller_final10"], caller_voice)
 	if players == 1:
 		clock_lbl.text = "%d  ·  x%d  ·  %ds" % [int(shown[0]), _mult(0), ceili(max(time_left, 0.0))]
 		clock_lbl.size = Vector2(700, 90); clock_lbl.position.x = 610
@@ -792,7 +883,10 @@ func _process(delta: float) -> void:
 		var f := clampf(call_left / lim, 0.0, 1.0)
 		timer_bar.value = f * 100.0
 		timer_fill.bg_color = RED.lerp(GREEN, f)
-		if call_left <= 0.0: _reveal()
+		if call_left <= 0.0:
+			for p in players:
+				if pick[p] == -1: _log("input", "Player %d timed out" % (p + 1), "", "P%d" % (p + 1))
+			_reveal()
 
 # ---------- records ----------
 func _load_board() -> Array:
@@ -811,3 +905,40 @@ func _leaderboard_text(with_header := true) -> String:
 	var s := "HALL OF RECORDS\n" if with_header else ""
 	for i in b.size(): s += "%d.   %d\n" % [i + 1, int(b[i])]
 	return s
+
+
+# ---------- playtest telemetry + autoplay (drop an empty file at res://data_local/autoplay.flag to enable) ----------
+var auto := false
+var _log_rows: Array = []
+var _t0 := 0
+var _call_t0 := 0
+func _log(cat: String, event: String, detail := "", who := "", dur := 0.0) -> void:
+	if not auto: return
+	var st: String = State.keys()[state]
+	_log_rows.append([Time.get_ticks_msec() - _t0, st, round_no, snappedf(time_left, 0.01) if state in [State.CALLING, State.REVEAL] else "", cat, who, event, detail, snappedf(dur, 0.01) if dur > 0.0 else ""])
+func _csv(v) -> String:
+	var t := str(v).replace("\n", " / ")
+	if t.contains(",") or t.contains("\"") : t = "\"" + t.replace("\"", "\"\"") + "\""
+	return t
+func _write_log() -> void:
+	if not auto: return
+	var out := "t_ms,state,call_no,round_clock_s,category,who,event,detail,duration_s\n"
+	for r in _log_rows:
+		var cells := []
+		for c in r: cells.append(_csv(c))
+		out += ",".join(cells) + "\n"
+	for path in ["res://data_local/playtest_log.csv", "user://playtest_log.csv"]:
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		if f: f.store_string(out); f.close()
+func _bot_play(this_call: int) -> void:
+	for p in players:
+		_bot_one(p, this_call)
+func _bot_one(p: int, this_call: int) -> void:
+	var lim := CALL_SECONDS if players == 1 else VS_CALL_SECONDS
+	var delay := randf_range(0.5, lim + 1.0)      # sometimes too slow on purpose
+	await get_tree().create_timer(delay).timeout
+	if state != State.CALLING or round_no != this_call or pick[p] != -1: return
+	var fav := 0 if current[3] >= 0.5 else 1
+	var choice := fav if randf() < 0.65 else 1 - fav
+	_log("input", "Player %d locks" % (p + 1), "%s (%d%% odds) after %.2fs" % [current[1 + choice], int(round(_chance(choice) * 100)), (Time.get_ticks_msec() - _call_t0) / 1000.0], "P%d" % (p + 1))
+	_lock(p, choice)
