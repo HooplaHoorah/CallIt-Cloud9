@@ -1,0 +1,813 @@
+extends Control
+## CALL-IT! Booth Edition
+## Splash -> Title/attract (1P or 2P VERSUS, big QR) -> 3-2-1 -> 60s of calls -> results + Hall of Records.
+## The Call-It Crew: The Caller hosts, The Hype Man reacts, The Archivist stamps CALLED IT / ALL TALK.
+
+const ROUND_SECONDS := 60.0
+const CALL_SECONDS := 5.0
+const VS_CALL_SECONDS := 6.0
+const REVEAL_SECONDS := 1.6
+const STEAL_BONUS := 50
+const SAVE_PATH := "user://leaderboard.json"
+const SITE := "callitgames.com"
+const IP_BLOCK := "Trademark and Copyright 2026. Hoopla Hoorah. All Rights Reserved. CALL-IT, The Call-It Crew, The Caller, The Hype Man and The Archivist are trademarks of Hoopla Hoorah, LLC. Hoopla Hoorah is an AIPEX Industries company."
+const CYAN := Color("4fc3f7")
+const GOLD := Color("ffd54f")
+const GREEN := Color("43e07a")
+const RED := Color("ff4d5e")
+const BLUE := Color("2f8cff")
+
+# [prompt, option A, option B, chance A happens]. Long shots pay more (100 * 0.5 / chance).
+const CALLS := [
+	["Who takes first blood?", "BLUE", "RED", 0.5],
+	["Does the clutch player win the 1v2?", "CLUTCH", "CHOKE", 0.3],
+	["Next objective goes to...", "BLUE", "RED", 0.55],
+	["Will the round go to overtime?", "YES", "NO", 0.2],
+	["Sniper hits the opening shot?", "HIT", "MISS", 0.6],
+	["Who wins the next team fight?", "BLUE", "RED", 0.5],
+	["Does the push break through?", "BREAK", "HOLD", 0.4],
+	["Ace this round?", "ACE", "NO ACE", 0.1],
+	["Comeback from 3 rounds down?", "COMEBACK", "CLOSE OUT", 0.25],
+	["Pistol round goes to...", "BLUE", "RED", 0.5],
+]
+# Placeholder Crew lines (text now; voiced later).
+const CALLER_LINES := ["Sign it before it happens.", "Call it. Lock it.", "No credit after the fact.", "Here it comes..."]
+const HYPE_LINES := ["CALLED IT!", "SOMEBODY SIGN THIS!", "ARE YOU SEEING THIS?!", "ORACLE ENERGY!"]
+const HYPE_LONGSHOT := ["LONG SHOT! GET THIS ON CAMERA!", "NOBODY SAW THAT COMING! EXCEPT YOU!"]
+const ARCHIVIST_RIGHT := ["Called it. Filed.", "Permanent record.", "Stamped and dated."]
+const ARCHIVIST_WRONG := ["All talk. Noted.", "No signature, no credit.", "Filed under 'nope'."]
+
+enum State { SPLASH, TITLE, COUNTDOWN, CALLING, REVEAL, RESULTS }
+var state := State.SPLASH
+var players := 1
+var time_left := ROUND_SECONDS
+var call_left := CALL_SECONDS
+var current: Array = []
+var answer := 0
+var shake := 0.0
+var sfx := {}
+var idle := 0.0
+var round_no := 0
+const DECK_PATH := "res://data_local/calls_deck.json"
+const DECK_MODES := ["MIXED", "VALORANT", "LEAGUE"]
+var deck: Array = []
+var deck_mode := 0
+var used := {}
+var card_data := {}
+var btn_deck: Button
+
+# Per-player state: index 0 = P1 (blue), 1 = P2 (red).
+var score := [0, 0]
+var shown := [0.0, 0.0]
+var streak := [0, 0]
+var best := [0, 0]
+var pick := [-1, -1]
+
+var bg_mat: ShaderMaterial
+var splash_layer: Control
+var title_layer: Control
+var game_layer: Control
+var results_layer: Control
+var reveal_lbl: Label
+var confetti: CPUParticles2D
+
+# Title
+var title_logo: Control
+var board_lbl: Label
+var btn_1p: Button
+var btn_2p: Button
+# Game
+var clock_lbl: Label
+var card: PanelContainer
+var prompt_lbl: Label
+var sub_lbl: Label
+var timer_bar: ProgressBar
+var timer_fill: StyleBoxFlat
+var solo_row: HBoxContainer
+var btn_a: Button
+var btn_b: Button
+var panels := []        # per-player dictionaries of nodes
+var caller_img: TextureRect
+var caller_bubble: Label
+var hype_img: TextureRect
+var hype_bubble: Label
+var arch_img: TextureRect
+var arch_bubble: Label
+var tex := {}
+# Results
+var res_title: Label
+var res_sub: Label
+var res_board: Label
+var res_again: Button
+
+func _ready() -> void:
+	randomize()
+	_setup_input()
+	for k in ["caller_m", "hype_m", "hype_f", "archivist_m", "archivist_f", "qr_site", "callit_wordmark", "hh_logo_square"]:
+		tex[k] = load("res://art/%s.png" % k)
+	var bg := ColorRect.new()
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg_mat = ShaderMaterial.new()
+	bg_mat.shader = load("res://shaders/arena_bg.gdshader")
+	bg_mat.set_shader_parameter("pulse", 0.0)
+	bg.material = bg_mat
+	add_child(bg)
+	_build_splash()
+	_build_title()
+	_build_game()
+	_build_results()
+	_build_overlay()
+	for pair in [["called", "res://audio/called_it.mp3"], ["missed", "res://audio/missed.mp3"], ["tick", "res://audio/tick.wav"]]:
+		var pl := AudioStreamPlayer.new()
+		pl.stream = load(pair[1])
+		add_child(pl)
+		sfx[pair[0]] = pl
+	_load_deck()
+	_run_splash()
+
+func _load_deck() -> void:
+	if not FileAccess.file_exists(DECK_PATH): return
+	var d = JSON.parse_string(FileAccess.get_file_as_string(DECK_PATH))
+	if d is Dictionary and d.has("cards"): deck = d["cards"]
+
+func _deck_pool() -> Array:
+	var want: String = ["", "val", "lol"][deck_mode]
+	var pool := []
+	for i in deck.size():
+		if (want == "" or deck[i]["game"] == want) and not used.has(i): pool.append(i)
+	return pool
+
+# ---------- input ----------
+func _setup_input() -> void:
+	var map := {"p1_a": [KEY_A], "p1_b": [KEY_D], "p2_a": [KEY_LEFT], "p2_b": [KEY_RIGHT], "start": [KEY_ENTER, KEY_SPACE], "start2": [KEY_2]}
+	for act in map:
+		if not InputMap.has_action(act): InputMap.add_action(act)
+		for k in map[act]:
+			var ev := InputEventKey.new()
+			ev.physical_keycode = k
+			InputMap.action_add_event(act, ev)
+
+func _unhandled_input(e: InputEvent) -> void:
+	if not (e is InputEventKey and e.pressed and not e.echo): return
+	idle = 0.0
+	if state == State.SPLASH:
+		_show_title(); return
+	if state == State.TITLE or state == State.RESULTS:
+		if e.is_action("start2"): _start_round(2)
+		elif e.is_action("start"): _start_round(1)
+		return
+	if state != State.CALLING: return
+	if players == 1:
+		if e.is_action("p1_a") or e.is_action("p2_a"): _lock(0, 0)
+		elif e.is_action("p1_b") or e.is_action("p2_b"): _lock(0, 1)
+	else:
+		if e.is_action("p1_a"): _lock(0, 0)
+		elif e.is_action("p1_b"): _lock(0, 1)
+		elif e.is_action("p2_a"): _lock(1, 0)
+		elif e.is_action("p2_b"): _lock(1, 1)
+
+# ---------- builders ----------
+func _label(px: int, col: Color, outline := 8) -> Label:
+	var l := Label.new()
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", px)
+	l.add_theme_color_override("font_color", col)
+	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	l.add_theme_constant_override("outline_size", outline)
+	return l
+
+func _btn_style(col: Color, glow: float) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col
+	sb.border_color = col.lightened(0.45)
+	sb.set_border_width_all(5)
+	sb.set_corner_radius_all(26)
+	sb.shadow_color = Color(col, glow)
+	sb.shadow_size = 22
+	return sb
+
+func _button(col: Color, w: float, h: float, px: int) -> Button:
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(w, h)
+	b.add_theme_font_size_override("font_size", px)
+	b.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.6))
+	b.add_theme_constant_override("outline_size", 8)
+	b.add_theme_stylebox_override("normal", _btn_style(col, 0.35))
+	b.add_theme_stylebox_override("hover", _btn_style(col.lightened(0.12), 0.7))
+	b.add_theme_stylebox_override("pressed", _btn_style(col.darkened(0.15), 0.9))
+	b.add_theme_stylebox_override("disabled", _btn_style(col.darkened(0.6), 0.0))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	return b
+
+func _img(key: String, h: float) -> TextureRect:
+	var t := TextureRect.new()
+	t.texture = tex[key]
+	t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	var ts: Vector2 = tex[key].get_size()
+	t.custom_minimum_size = Vector2(h * ts.x / ts.y, h)
+	t.size = t.custom_minimum_size
+	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return t
+
+func _bubble(px: int) -> Label:
+	var l := _label(px, Color("10203a"), 0)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color.WHITE
+	sb.set_corner_radius_all(22)
+	sb.content_margin_left = 22; sb.content_margin_right = 22
+	sb.content_margin_top = 12; sb.content_margin_bottom = 12
+	sb.shadow_color = Color(0, 0, 0, 0.4); sb.shadow_size = 10
+	l.add_theme_stylebox_override("normal", sb)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.visible = false
+	return l
+
+func _layer() -> Control:
+	var c := Control.new()
+	c.set_anchors_preset(Control.PRESET_FULL_RECT)
+	c.mouse_filter = Control.MOUSE_FILTER_PASS
+	c.visible = false
+	add_child(c)
+	return c
+
+func _place(n: Control, parent: Control, pos: Vector2) -> void:
+	parent.add_child(n)
+	n.position = pos
+
+func _ip_label(parent: Control) -> void:
+	var ip := _label(18, Color(1, 1, 1, 0.55), 2)
+	ip.text = IP_BLOCK
+	ip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ip.size = Vector2(1700, 50)
+	_place(ip, parent, Vector2(110, 1025))
+
+func _build_splash() -> void:
+	splash_layer = _layer()
+	var pres := Control.new()
+	pres.name = "presents"
+	pres.set_anchors_preset(Control.PRESET_FULL_RECT)
+	pres.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	splash_layer.add_child(pres)
+	var hh := _img("hh_logo_square", 520)
+	_place(hh, pres, Vector2(960 - hh.size.x / 2, 180))
+	var pl := _label(48, Color(1, 1, 1, 0.9)); pl.text = "presents"; pl.size = Vector2(1920, 60)
+	_place(pl, pres, Vector2(0, 780))
+	var big := Control.new(); big.name = "big"; big.set_anchors_preset(Control.PRESET_FULL_RECT); big.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	splash_layer.add_child(big)
+	var logo := _img("callit_wordmark", 270)
+	_place(logo, big, Vector2(960 - logo.size.x / 2, 20))
+	var tag := _label(40, Color.WHITE); tag.text = "Sign it before it happens."; tag.size = Vector2(1920, 60)
+	_place(tag, big, Vector2(0, 295))
+	var hype := _img("hype_m", 600); _place(hype, big, Vector2(150, 390))
+	var caller := _img("caller_m", 680); _place(caller, big, Vector2(960 - caller.size.x / 2, 340))
+	var arch := _img("archivist_m", 600); _place(arch, big, Vector2(1770 - arch.size.x, 390))
+	for pair in [[hype, "THE HYPE MAN"], [caller, "THE CALLER"], [arch, "THE ARCHIVIST"]]:
+		var nm := _label(34, GOLD); nm.text = pair[1]; nm.size = Vector2(500, 40)
+		var img: Control = pair[0]
+		_place(nm, big, Vector2(img.position.x + img.size.x / 2 - 250, 980))
+	_ip_label(big)
+	big.visible = false
+
+func _build_title() -> void:
+	title_layer = _layer()
+	title_logo = _img("callit_wordmark", 205)
+	_place(title_logo, title_layer, Vector2(960 - title_logo.size.x / 2, 10))
+	var tag := _label(40, Color.WHITE); tag.text = "Call it before the reveal.  60 seconds.  Prove it."; tag.size = Vector2(1100, 50)
+	_place(tag, title_layer, Vector2(410, 235))
+	var hype := _img("hype_f", 470); _place(hype, title_layer, Vector2(20, 440))
+	var caller := _img("caller_m", 520); _place(caller, title_layer, Vector2(250, 330))
+	btn_1p = _button(Color("1fa855"), 560, 130, 54); btn_1p.text = "1 PLAYER"
+	btn_2p = _button(Color("d4532b"), 560, 130, 54); btn_2p.text = "2 PLAYER VERSUS"
+	btn_1p.pressed.connect(func(): _start_round(1))
+	btn_2p.pressed.connect(func(): _start_round(2))
+	_place(btn_1p, title_layer, Vector2(680, 330))
+	_place(btn_2p, title_layer, Vector2(680, 485))
+	var keys := _label(26, Color(1, 1, 1, 0.65), 4)
+	keys.text = "Enter = 1 Player   ·   2 = Versus\nP1: A / D     P2: ← / →"
+	keys.size = Vector2(560, 80)
+	_place(keys, title_layer, Vector2(680, 630))
+	btn_deck = _button(Color("2a4d8f"), 560, 70, 32)
+	btn_deck.pressed.connect(_cycle_deck)
+	_place(btn_deck, title_layer, Vector2(680, 720))
+	board_lbl = _label(32, GOLD, 6); board_lbl.size = Vector2(560, 220)
+	_place(board_lbl, title_layer, Vector2(680, 795))
+	# Big QR, scannable from across the booth.
+	var qr_card := PanelContainer.new()
+	var qs := StyleBoxFlat.new(); qs.bg_color = Color.WHITE; qs.set_corner_radius_all(24)
+	qs.content_margin_left = 22; qs.content_margin_right = 22; qs.content_margin_top = 22; qs.content_margin_bottom = 16
+	qs.shadow_color = Color(CYAN, 0.5); qs.shadow_size = 30
+	qr_card.add_theme_stylebox_override("panel", qs)
+	var qv := VBoxContainer.new(); qr_card.add_child(qv)
+	var qr := TextureRect.new(); qr.texture = tex["qr_site"]; qr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	qr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED; qr.custom_minimum_size = Vector2(440, 440)
+	qv.add_child(qr)
+	var ql := _label(32, Color("10203a"), 0); ql.text = "Scan to call it at home\n" + SITE
+	qv.add_child(ql)
+	_place(qr_card, title_layer, Vector2(1360, 330))
+	var arch := _img("archivist_f", 330); _place(arch, title_layer, Vector2(1130, 690))
+	_ip_label(title_layer)
+
+func _build_game() -> void:
+	game_layer = _layer()
+	clock_lbl = _label(72, CYAN, 10); clock_lbl.size = Vector2(300, 90)
+	_place(clock_lbl, game_layer, Vector2(810, 15))
+	card = PanelContainer.new()
+	card.custom_minimum_size = Vector2(1000, 0)
+	var cs := StyleBoxFlat.new()
+	cs.bg_color = Color(0.03, 0.08, 0.18, 0.85)
+	cs.border_color = Color(CYAN, 0.7); cs.set_border_width_all(4); cs.set_corner_radius_all(28)
+	cs.shadow_color = Color(CYAN, 0.35); cs.shadow_size = 30
+	cs.content_margin_top = 28; cs.content_margin_bottom = 28; cs.content_margin_left = 36; cs.content_margin_right = 36
+	card.add_theme_stylebox_override("panel", cs)
+	var cv := VBoxContainer.new(); cv.add_theme_constant_override("separation", 16); card.add_child(cv)
+	prompt_lbl = _label(60, Color.WHITE); prompt_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub_lbl = _label(28, Color(1, 1, 1, 0.75), 4)
+	sub_lbl.clip_text = true
+	sub_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	sub_lbl.custom_minimum_size = Vector2(920, 0)
+	timer_bar = ProgressBar.new(); timer_bar.custom_minimum_size = Vector2(0, 20); timer_bar.show_percentage = false
+	var tb := StyleBoxFlat.new(); tb.bg_color = Color(1, 1, 1, 0.08); tb.set_corner_radius_all(10)
+	timer_fill = StyleBoxFlat.new(); timer_fill.bg_color = GREEN; timer_fill.set_corner_radius_all(10)
+	timer_bar.add_theme_stylebox_override("background", tb); timer_bar.add_theme_stylebox_override("fill", timer_fill)
+	for n in [prompt_lbl, sub_lbl, timer_bar]: cv.add_child(n)
+	_place(card, game_layer, Vector2(560, 120))
+	# The Caller hosts from the left of the card.
+	caller_img = _img("caller_m", 430); _place(caller_img, game_layer, Vector2(170, 90))
+	caller_bubble = _bubble(28); caller_bubble.size = Vector2(380, 0); _place(caller_bubble, game_layer, Vector2(40, 60))
+	# Solo answer buttons.
+	solo_row = HBoxContainer.new(); solo_row.add_theme_constant_override("separation", 60)
+	btn_a = _button(BLUE, 520, 210, 54); btn_b = _button(RED, 520, 210, 54)
+	btn_a.pressed.connect(func(): _lock(0, 0)); btn_b.pressed.connect(func(): _lock(0, 1))
+	solo_row.add_child(btn_a); solo_row.add_child(btn_b)
+	_place(solo_row, game_layer, Vector2(390, 560))
+	# Versus player panels.
+	for p in 2:
+		var col := BLUE if p == 0 else RED
+		var root := PanelContainer.new()
+		var ps := StyleBoxFlat.new(); ps.bg_color = Color(col.darkened(0.6), 0.85); ps.border_color = col
+		ps.set_border_width_all(5); ps.set_corner_radius_all(26); ps.shadow_color = Color(col, 0.4); ps.shadow_size = 24
+		ps.content_margin_left = 20; ps.content_margin_right = 20; ps.content_margin_top = 14; ps.content_margin_bottom = 14
+		root.add_theme_stylebox_override("panel", ps)
+		root.custom_minimum_size = Vector2(800, 0)
+		var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 10); root.add_child(v)
+		var head := _label(40, Color.WHITE); head.text = "PLAYER %d   ·   %s" % [p + 1, "A / D" if p == 0 else "← / →"]
+		var sc := _label(80, Color.WHITE, 10)
+		var row := HBoxContainer.new(); row.alignment = BoxContainer.ALIGNMENT_CENTER; row.add_theme_constant_override("separation", 24)
+		var ba := _button(col.lightened(0.1), 340, 120, 40); var bb := _button(col.darkened(0.25), 340, 120, 40)
+		var pp: int = p
+		ba.pressed.connect(func(): _lock(pp, 0)); bb.pressed.connect(func(): _lock(pp, 1))
+		row.add_child(ba); row.add_child(bb)
+		var status := _label(34, GOLD, 6)
+		var pips_row := HBoxContainer.new(); pips_row.alignment = BoxContainer.ALIGNMENT_CENTER; pips_row.add_theme_constant_override("separation", 10)
+		var pips := []
+		for i in 10:
+			var pn := Panel.new(); pn.custom_minimum_size = Vector2(52, 16)
+			var st := StyleBoxFlat.new(); st.bg_color = Color(1, 1, 1, 0.1); st.set_corner_radius_all(8)
+			pn.add_theme_stylebox_override("panel", st); pips_row.add_child(pn); pips.append(st)
+		for n in [head, sc, row, status, pips_row]: v.add_child(n)
+		var stamp := _label(96, GREEN, 18); stamp.visible = false; stamp.rotation = -0.18
+		stamp.size = Vector2(800, 200); stamp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_place(root, game_layer, Vector2(100 + p * 920, 560))
+		_place(stamp, game_layer, Vector2(100 + p * 920, 600))
+		panels.append({"root": root, "score": sc, "a": ba, "b": bb, "status": status, "pips": pips, "stamp": stamp})
+	# Solo HUD reuses panel 0's score/pips via a small top-left readout.
+	# The Hype Man slides in on big moments; The Archivist stamps the verdict.
+	hype_img = _img("hype_m", 420); _place(hype_img, game_layer, Vector2(1960, 120))
+	hype_bubble = _bubble(30); hype_bubble.size = Vector2(420, 0); _place(hype_bubble, game_layer, Vector2(1460, 70))
+	arch_img = _img("archivist_m", 330); _place(arch_img, game_layer, Vector2(1580, 1100))
+	arch_bubble = _bubble(26); arch_bubble.size = Vector2(340, 0); _place(arch_bubble, game_layer, Vector2(1240, 860))
+
+func _build_results() -> void:
+	results_layer = _layer()
+	res_title = _label(150, GOLD, 20); res_title.size = Vector2(1920, 180)
+	_place(res_title, results_layer, Vector2(0, 40))
+	res_sub = _label(52, Color.WHITE, 8); res_sub.size = Vector2(1920, 140)
+	_place(res_sub, results_layer, Vector2(0, 220))
+	var arch := _img("archivist_f", 560); _place(arch, results_layer, Vector2(80, 400))
+	res_board = _label(42, GOLD, 6); res_board.size = Vector2(620, 380)
+	_place(res_board, results_layer, Vector2(650, 400))
+	var qr_card := PanelContainer.new()
+	var qs := StyleBoxFlat.new(); qs.bg_color = Color.WHITE; qs.set_corner_radius_all(24)
+	qs.content_margin_left = 18; qs.content_margin_right = 18; qs.content_margin_top = 18; qs.content_margin_bottom = 12
+	qr_card.add_theme_stylebox_override("panel", qs)
+	var qv := VBoxContainer.new(); qr_card.add_child(qv)
+	var qr := TextureRect.new(); qr.texture = tex["qr_site"]; qr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	qr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED; qr.custom_minimum_size = Vector2(340, 340); qv.add_child(qr)
+	var ql := _label(28, Color("10203a"), 0); ql.text = "Get the card game\n" + SITE; qv.add_child(ql)
+	_place(qr_card, results_layer, Vector2(1400, 400))
+	res_again = _button(Color("1fa855"), 560, 120, 50); res_again.text = "PLAY AGAIN"
+	res_again.pressed.connect(func(): _start_round(players))
+	_place(res_again, results_layer, Vector2(680, 820))
+	_ip_label(results_layer)
+
+func _build_overlay() -> void:
+	reveal_lbl = _label(190, Color.WHITE, 26)
+	reveal_lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	reveal_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	reveal_lbl.visible = false
+	add_child(reveal_lbl)
+	confetti = CPUParticles2D.new()
+	confetti.emitting = false; confetti.one_shot = true; confetti.amount = 160; confetti.lifetime = 1.6
+	confetti.explosiveness = 0.95; confetti.direction = Vector2(0, -1); confetti.spread = 75.0
+	confetti.initial_velocity_min = 600.0; confetti.initial_velocity_max = 1300.0; confetti.gravity = Vector2(0, 1400)
+	confetti.scale_amount_min = 6.0; confetti.scale_amount_max = 14.0
+	confetti.angular_velocity_min = -400.0; confetti.angular_velocity_max = 400.0
+	var grad := Gradient.new(); grad.set_color(0, GOLD); grad.set_color(1, CYAN); grad.add_point(0.5, GREEN)
+	confetti.color_initial_ramp = grad
+	add_child(confetti)
+
+# ---------- flow ----------
+func _show_only(layer: Control) -> void:
+	for l in [splash_layer, title_layer, game_layer, results_layer]: l.visible = l == layer
+
+func _run_splash() -> void:
+	state = State.SPLASH
+	_show_only(splash_layer)
+	var pres: Control = splash_layer.get_node("presents")
+	var big: Control = splash_layer.get_node("big")
+	pres.visible = true; big.visible = false; pres.modulate.a = 0.0
+	var t := create_tween(); t.tween_property(pres, "modulate:a", 1.0, 0.6)
+	await get_tree().create_timer(2.2).timeout
+	if state != State.SPLASH: return
+	pres.visible = false; big.visible = true; big.modulate.a = 0.0
+	_music_to("music_attract")
+	_play(["caller_attract_01", "caller_attract_02", "caller_attract_03"])
+	create_tween().tween_property(big, "modulate:a", 1.0, 0.5)
+	shake = 10.0
+	_sfx("called")
+	await get_tree().create_timer(4.5).timeout
+	if state == State.SPLASH: _show_title()
+
+func _show_title() -> void:
+	state = State.TITLE
+	idle = 0.0
+	_show_only(title_layer)
+	board_lbl.text = _leaderboard_text()
+	_update_deck_btn()
+
+func _cycle_deck() -> void:
+	deck_mode = (deck_mode + 1) % DECK_MODES.size()
+	_update_deck_btn()
+
+func _update_deck_btn() -> void:
+	if deck.is_empty():
+		btn_deck.text = "CALLS: PRACTICE (no match data)"
+	else:
+		btn_deck.text = "REAL CLOUD9 CALLS: %s  ⟳" % DECK_MODES[deck_mode]
+
+func _start_round(n: int) -> void:
+	if state == State.COUNTDOWN: return
+	players = n
+	state = State.COUNTDOWN
+	round_no = 0
+	used = {}
+	score = [0, 0]; shown = [0.0, 0.0]; streak = [0, 0]; best = [0, 0]
+	time_left = ROUND_SECONDS
+	_show_only(game_layer)
+	solo_row.visible = players == 1
+	for p in 2:
+		panels[p]["root"].visible = players == 2
+		panels[p]["stamp"].visible = false
+	card.visible = false
+	clock_lbl.text = ""
+	_say(caller_bubble, "Get ready to CALL IT!" if players == 1 else "Two callers. One truth. Lock in secret!")
+	_music_to("music_round")
+	_play(["caller_countdown"])
+	for c in ["3", "2", "1"]:
+		_sfx("tick")
+		await _flash(c, GOLD, 0.7)
+	_sfx("tick", 1.5)
+	await _flash("GO!", GREEN, 0.5)
+	card.visible = true
+	_update_huds()
+	_next_call()
+
+func _next_call() -> void:
+	state = State.CALLING
+	round_no += 1
+	var pool := _deck_pool()
+	card_data = {}
+	if pool.size() > 0:
+		var i: int = pool[randi() % pool.size()]
+		used[i] = true
+		card_data = deck[i]
+		current = [card_data["prompt"], card_data["a"], card_data["b"], float(card_data["chance_a"])]
+		answer = int(card_data["answer"])
+	else:
+		current = CALLS[randi() % CALLS.size()]
+		answer = 0 if randf() < current[3] else 1
+	call_left = CALL_SECONDS if players == 1 else VS_CALL_SECONDS
+	pick = [-1, -1]
+	prompt_lbl.text = current[0]
+	if card_data.is_empty():
+		sub_lbl.text = "Long shots pay more" if players == 1 else "Lock in secret. Only one right? They steal +%d." % STEAL_BONUS
+	else:
+		sub_lbl.text = card_data["context"]
+	var ta := "%s\n+%d" % [current[1], _payout(0)]
+	var tb := "%s\n+%d" % [current[2], _payout(1)]
+	btn_a.text = ta; btn_b.text = tb
+	var fs := 54 if max(str(current[1]).length(), str(current[2]).length()) <= 10 else 38
+	btn_a.add_theme_font_size_override("font_size", fs); btn_b.add_theme_font_size_override("font_size", fs)
+	btn_a.disabled = false; btn_b.disabled = false
+	for p in 2:
+		panels[p]["a"].text = ta; panels[p]["b"].text = tb
+		panels[p]["a"].disabled = false; panels[p]["b"].disabled = false
+		panels[p]["status"].text = "Choosing..."
+		panels[p]["stamp"].visible = false
+	if round_no % 3 == 1: _say(caller_bubble, CALLER_LINES[randi() % CALLER_LINES.size()])
+	_play(["sfx_card_pop"])
+	if round_no % 3 == 1: _play(["caller_pre_01", "caller_pre_02", "caller_pre_03", "caller_pre_04", "caller_pre_05"])
+	card.reset_size()
+	card.call_deferred("reset_size")
+	card.position.x = 560
+	card.pivot_offset = card.size / 2
+	card.scale = Vector2(0.9, 0.9)
+	create_tween().tween_property(card, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+func _lock(p: int, choice: int) -> void:
+	if state != State.CALLING or pick[p] != -1: return
+	if players == 1:
+		pick[0] = choice
+		_reveal(); return
+	pick[p] = choice
+	panels[p]["status"].text = "LOCKED IN ✓"
+	_play(["sfx_lock_in"])
+	if pick[0] == -1 or pick[1] == -1: _play(["caller_lock_p%d" % (p + 1)])
+	panels[p]["a"].disabled = true; panels[p]["b"].disabled = true
+	if pick[0] != -1 and pick[1] != -1: _reveal()
+
+func _chance(i: int) -> float:
+	return current[3] if i == 0 else 1.0 - current[3]
+
+func _payout(i: int) -> int:
+	return int(round(100.0 * 0.5 / _chance(i) / 10.0)) * 10
+
+func _mult(p: int) -> int:
+	return 1 + int(min(streak[p] / 3.0, 4.0))
+
+func _reveal() -> void:
+	state = State.REVEAL
+	btn_a.disabled = true; btn_b.disabled = true
+	var result: String = current[1 + answer]
+	var n: int = players
+	var right := []
+	var any_long := false
+	for p in n:
+		var ok: bool = pick[p] == answer
+		right.append(ok)
+		if ok and _chance(pick[p]) <= 0.3: any_long = true
+	var steal: bool = n == 2 and right[0] != right[1]
+	for p in n:
+		if right[p]:
+			var pts: int = _payout(pick[p]) * _mult(p) + (STEAL_BONUS if steal else 0)
+			score[p] += pts
+			streak[p] += 1
+			best[p] = max(best[p], streak[p])
+			if n == 2:
+				panels[p]["status"].text = "+%d%s" % [pts, "  STEAL!" if steal else ""]
+		else:
+			streak[p] = 0
+			if n == 2:
+				panels[p]["status"].text = "TOO SLOW" if pick[p] == -1 else "Wrong call"
+		if n == 2: _stamp(panels[p]["stamp"], right[p])
+	prompt_lbl.text = "It was  %s" % result
+	var someone_right: bool = right.has(true)
+	if someone_right:
+		shake = 22.0 if any_long else 9.0
+		bg_mat.set_shader_parameter("pulse", 1.0)
+		confetti.position = size / 2
+		confetti.amount = 260 if any_long else 140
+		confetti.restart()
+		_sfx("called", 1.0 if any_long else 1.1)
+		var line: String = HYPE_LONGSHOT[randi() % HYPE_LONGSHOT.size()] if any_long else HYPE_LINES[randi() % HYPE_LINES.size()]
+		if steal: line = "PLAYER %d STEALS IT!" % (right.find(true) + 1)
+		var cues: Array = []
+		if steal: cues = ["hype_steal_p%d" % (right.find(true) + 1)]; _play(["sfx_steal"])
+		elif any_long: cues = ["hype_long_01", "hype_long_02", "hype_long_03"]; _play(["sfx_crowd_ohh"])
+		elif n == 2 and right[0] and right[1]: cues = ["hype_both_right"]
+		elif n == 1 and streak[0] in [3, 6, 9]: cues = ["hype_streak%d" % streak[0]]
+		else: cues = ["hype_right_01", "hype_right_02", "hype_right_03", "hype_right_04", "hype_right_05"]
+		_play(["sfx_confetti_pop"])
+		_hype_after(line, cues)   # Archivist stamps first, Hype Man follows a beat later
+	else:
+		shake = 6.0
+		_sfx("missed")
+		_play(["arch_both_wrong"] if n == 2 else ["arch_wrong_01", "arch_wrong_02", "arch_wrong_03"])
+	_archivist(ARCHIVIST_RIGHT[randi() % 3] if (someone_right and n == 1) else ARCHIVIST_WRONG[randi() % 3] if not someone_right else "Verdict filed.")
+	if n == 1:
+		sub_lbl.text = ("+%d   ·   Streak %d" % [_payout(answer) * _mult(0), streak[0]]) if right[0] else "Streak reset"
+		var word := "CALLED IT" if right[0] else ("TOO SLOW" if pick[0] == -1 else "ALL TALK")
+		_flash(word, (GOLD if any_long else GREEN) if right[0] else RED, REVEAL_SECONDS, true)
+		_play(["sfx_stamp_slam_big"] if any_long else ["sfx_stamp_slam"])
+		_play(["arch_calledit"] if right[0] else (["arch_tooslow"] if pick[0] == -1 else ["arch_alltalk"]))
+	else:
+		sub_lbl.text = "Both called it!" if right[0] and right[1] else ("Both all talk." if not someone_right else "Only one called it...")
+	_update_huds()
+	await get_tree().create_timer(REVEAL_SECONDS).timeout
+	if time_left <= 0.0: _end_round()
+	else: _next_call()
+
+func _end_round() -> void:
+	state = State.RESULTS
+	_show_only(results_layer)
+	var board := _load_board()
+	for p in players: board.append(score[p])
+	board.sort(); board.reverse()
+	board = board.slice(0, 5)
+	_save_board(board)
+	res_title.add_theme_color_override("font_color", GOLD)
+	if players == 1:
+		var top: bool = score[0] > 0 and score[0] >= int(board[0])
+		res_title.text = "THE ORACLE!" if top else ("ALL TALK AWARD" if score[0] == 0 else "FINAL  %d" % score[0])
+		res_sub.text = "%d points   ·   best streak %d" % [score[0], best[0]]
+	else:
+		if score[0] == score[1]:
+			res_title.text = "DEAD EVEN!"
+			res_sub.text = "%d  –  %d   ·   Both signed. Both proved it." % [score[0], score[1]]
+		else:
+			var w := 0 if score[0] > score[1] else 1
+			res_title.text = "PLAYER %d IS THE ORACLE!" % (w + 1)
+			res_title.add_theme_color_override("font_color", BLUE.lightened(0.3) if w == 0 else RED.lightened(0.2))
+			res_sub.text = "%d  –  %d\nPlayer %d takes home the All Talk Award." % [score[0], score[1], 2 - w]
+	res_board.text = "HALL OF RECORDS\n" + _leaderboard_text(false)
+	_music_to("music_results")
+	_play(["sfx_results_fanfare"])
+	_play(["arch_oracle"] if res_title.text.contains("ORACLE") else ["arch_alltalk_award"] if res_title.text.contains("ALL TALK") else ["hype_again"])
+	res_again.text = "PLAY AGAIN"
+	confetti.position = size / 2
+	confetti.amount = 300
+	confetti.restart()
+
+# ---------- crew + fx ----------
+func _say(bubble: Label, txt: String) -> void:
+	bubble.text = txt
+	bubble.visible = true
+	bubble.modulate.a = 0.0
+	var t := create_tween()
+	t.tween_property(bubble, "modulate:a", 1.0, 0.15)
+	t.tween_interval(2.2)
+	t.tween_property(bubble, "modulate:a", 0.0, 0.3)
+
+func _hype(txt: String) -> void:
+	hype_img.texture = tex["hype_m"] if randi() % 2 == 0 else tex["hype_f"]
+	var t := create_tween()
+	t.tween_property(hype_img, "position:x", 1480.0, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	t.tween_interval(1.1)
+	t.tween_property(hype_img, "position:x", 1960.0, 0.25)
+	_say(hype_bubble, txt)
+
+func _hype_after(line: String, cues: Array) -> void:
+	await get_tree().create_timer(1.1).timeout
+	if state != State.REVEAL and state != State.CALLING: return
+	_hype(line)
+	_play(cues)
+
+func _archivist(txt: String) -> void:
+	arch_img.texture = tex["archivist_m"] if randi() % 2 == 0 else tex["archivist_f"]
+	var t := create_tween()
+	t.tween_property(arch_img, "position:y", 760.0, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	t.tween_interval(1.1)
+	t.tween_property(arch_img, "position:y", 1100.0, 0.25)
+	_say(arch_bubble, txt)
+
+func _stamp(l: Label, ok: bool) -> void:
+	_play(["sfx_stamp_slam"])
+	l.text = "CALLED IT" if ok else "ALL TALK"
+	l.add_theme_color_override("font_color", GREEN if ok else RED)
+	l.visible = true
+	l.pivot_offset = l.size / 2
+	l.scale = Vector2(2.2, 2.2)
+	create_tween().tween_property(l, "scale", Vector2.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+func _flash(txt: String, col: Color, secs: float, stamp_style := false) -> void:
+	reveal_lbl.text = txt
+	reveal_lbl.add_theme_color_override("font_color", col)
+	reveal_lbl.rotation = -0.12 if stamp_style else 0.0
+	reveal_lbl.visible = true
+	reveal_lbl.pivot_offset = reveal_lbl.size / 2
+	reveal_lbl.scale = Vector2(1.8, 1.8)
+	reveal_lbl.modulate.a = 0.0
+	var t := create_tween().set_parallel()
+	t.tween_property(reveal_lbl, "scale", Vector2.ONE, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	t.tween_property(reveal_lbl, "modulate:a", 1.0, 0.1)
+	await get_tree().create_timer(secs).timeout
+	reveal_lbl.visible = false
+
+# Drop files named per the VO/SFX script into audio/vo, audio/sfx or audio/music; the game finds them by name.
+var _cue_cache := {}
+var _music: AudioStreamPlayer
+var _vo: AudioStreamPlayer
+func _cue(cue_name: String) -> AudioStream:
+	if _cue_cache.has(cue_name): return _cue_cache[cue_name]
+	var found: AudioStream = null
+	for dir in ["vo", "sfx", "music"]:
+		for ext in ["wav", "ogg", "mp3"]:
+			var p := "res://audio/%s/%s.%s" % [dir, cue_name, ext]
+			if ResourceLoader.exists(p):
+				found = load(p); break
+		if found: break
+	_cue_cache[cue_name] = found
+	return found
+
+func _play(names: Array) -> void:
+	var opts := []
+	for n in names:
+		if _cue(n): opts.append(n)
+		if _cue(n + "_f"): opts.append(n + "_f")   # female Crew takes, picked at random
+	if opts.is_empty(): return
+	var pick_name: String = opts[randi() % opts.size()]
+	if not pick_name.begins_with("sfx_"):
+		# One voice channel: a new Crew line cuts off the previous one, so voices never stack.
+		if not _vo:
+			_vo = AudioStreamPlayer.new(); add_child(_vo)
+		_vo.stream = _cue(pick_name)
+		_vo.play()
+		return
+	var pl := AudioStreamPlayer.new()
+	pl.stream = _cue(pick_name)
+	add_child(pl)
+	pl.finished.connect(pl.queue_free)
+	pl.play()
+
+func _music_to(track: String) -> void:
+	var st := _cue(track)
+	if not _music:
+		_music = AudioStreamPlayer.new(); _music.volume_db = -8.0; add_child(_music)
+	if st == null or _music.stream == st: return
+	if st is AudioStreamOggVorbis: st.loop = track != "music_results"
+	_music.stream = st
+	_music.play()
+
+func _sfx(cue: String, pitch := 1.0) -> void:
+	if sfx.has(cue):
+		sfx[cue].pitch_scale = pitch
+		sfx[cue].play()
+
+func _update_huds() -> void:
+	for p in 2:
+		var pips: Array = panels[p]["pips"]
+		for i in pips.size():
+			var col := GOLD if i >= 6 else (GREEN if i >= 3 else CYAN)
+			pips[i].bg_color = col if i < streak[p] else Color(1, 1, 1, 0.1)
+
+func _process(delta: float) -> void:
+	if shake > 0.0:
+		position = Vector2(randf_range(-shake, shake), randf_range(-shake, shake))
+		shake = max(shake - delta * 60.0, 0.0)
+		if shake == 0.0: position = Vector2.ZERO
+	var pv = bg_mat.get_shader_parameter("pulse")
+	var pulse: float = pv if pv != null else 0.0
+	if pulse > 0.0: bg_mat.set_shader_parameter("pulse", max(pulse - delta * 2.0, 0.0))
+	if state == State.TITLE:
+		var s := 1.0 + sin(Time.get_ticks_msec() / 300.0) * 0.03
+		for b in [btn_1p, btn_2p]:
+			b.pivot_offset = b.size / 2
+			b.scale = Vector2(s, s)
+		title_logo.pivot_offset = title_logo.size / 2
+		title_logo.rotation = sin(Time.get_ticks_msec() / 700.0) * 0.02
+		idle += delta
+		if idle > 30.0: _run_splash()   # attract loop
+	if state == State.RESULTS:
+		idle += delta
+		if idle > 25.0: _show_title()
+	if state != State.CALLING and state != State.REVEAL: return
+	for p in players:
+		shown[p] = move_toward(shown[p], score[p], max(delta * 1200.0, (score[p] - shown[p]) * delta * 8.0))
+		panels[p]["score"].text = "%d" % int(shown[p])
+	var was := time_left
+	time_left -= delta
+	if was > 10.0 and time_left <= 10.0: _play(["caller_final10"]); _play(["sfx_final10_alarm"])
+	if players == 1:
+		clock_lbl.text = "%d  ·  x%d  ·  %ds" % [int(shown[0]), _mult(0), ceili(max(time_left, 0.0))]
+		clock_lbl.size = Vector2(700, 90); clock_lbl.position.x = 610
+	else:
+		clock_lbl.text = "%ds" % ceili(max(time_left, 0.0))
+		clock_lbl.size = Vector2(300, 90); clock_lbl.position.x = 810
+	clock_lbl.add_theme_color_override("font_color", RED if time_left < 10.0 else CYAN)
+	if state == State.CALLING:
+		call_left -= delta
+		var lim := CALL_SECONDS if players == 1 else VS_CALL_SECONDS
+		var f := clampf(call_left / lim, 0.0, 1.0)
+		timer_bar.value = f * 100.0
+		timer_fill.bg_color = RED.lerp(GREEN, f)
+		if call_left <= 0.0: _reveal()
+
+# ---------- records ----------
+func _load_board() -> Array:
+	if not FileAccess.file_exists(SAVE_PATH): return []
+	var d = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
+	return d if d is Array else []
+
+func _save_board(b: Array) -> void:
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f: f.store_string(JSON.stringify(b))
+
+func _leaderboard_text(with_header := true) -> String:
+	var b := _load_board()
+	if with_header: b = b.slice(0, 3)
+	if b.is_empty(): return "No records yet — be the first Oracle!"
+	var s := "HALL OF RECORDS\n" if with_header else ""
+	for i in b.size(): s += "%d.   %d\n" % [i + 1, int(b[i])]
+	return s

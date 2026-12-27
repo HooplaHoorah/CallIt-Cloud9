@@ -1,0 +1,12 @@
+# Godot
+.godot/
+export/
+_versions/
+# Sky's The Limit 2026 hackathon data: licensed, must not be committed
+stl-hackathon-2026-grid-starter/
+data_local/
+*.zst
+*.jsonl
+*.parquet
+*.sqlite
+*.duckdb
