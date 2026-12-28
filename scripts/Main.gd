@@ -10,7 +10,7 @@ const REVEAL_SECONDS := 1.6
 const STEAL_BONUS := 50
 const SAVE_PATH := "user://leaderboard.json"
 const SITE := "callitgames.com"
-const IP_BLOCK := "Trademark and Copyright 2026. Hoopla Hoorah. All Rights Reserved. CALL-IT, The Call-It Crew, The Caller, The Hype Man and The Archivist are trademarks of Hoopla Hoorah, LLC. Hoopla Hoorah is an AIPEX Industries company."
+const IP_BLOCK := "Trademark and Copyright 2026. Hoopla Hoorah. All Rights Reserved. CALL-IT, The Call-It Crew, The Caller, The Hype Man and The Archivist are trademarks of Hoopla Hoorah, LLC.\nHoopla Hoorah is an AIPEX Industries company."
 const CYAN := Color("4fc3f7")
 const GOLD := Color("ffd54f")
 const GREEN := Color("43e07a")
@@ -37,7 +37,7 @@ const HYPE_LONGSHOT := ["LONG SHOT! GET THIS ON CAMERA!", "NOBODY SAW THAT COMIN
 const ARCHIVIST_RIGHT := ["Filed.", "Permanent record.", "Stamped and dated."]   # = arch_right_01..03
 const ARCHIVIST_WRONG := ["Noted.", "Filed under 'nope.'", "The record does not lie."]   # = arch_wrong_01..03
 
-enum State { SPLASH, TITLE, COUNTDOWN, CALLING, REVEAL, RESULTS }
+enum State { SPLASH, TITLE, COUNTDOWN, CALLING, REVEAL, RESULTS, BUMPER }
 var state := State.SPLASH
 var players := 1
 var time_left := ROUND_SECONDS
@@ -90,7 +90,7 @@ var btn_a: Button
 var btn_b: Button
 var panels := []        # per-player dictionaries of nodes
 var caller_img: TextureRect
-var caller_voice := "m"   # each round is hosted by one Caller; face and voice match
+var caller_voice := "m" if randi() % 2 == 0 else "f"   # each round is hosted by one Caller; face and voice match
 var caller_bubble: Label
 var hype_img: TextureRect
 var hype_bubble: Label
@@ -105,6 +105,9 @@ var res_again: Button
 
 func _ready() -> void:
 	randomize()
+	# Random first host per session. Uses the wall clock: the first randi() after randomize() came out
+	# with the same parity every launch (always the female Caller on itch.io).
+	caller_voice = "m" if int(Time.get_unix_time_from_system() * 1000.0) % 2 == 0 else "f"
 	auto = FileAccess.file_exists("res://data_local/autoplay.flag")
 	_t0 = Time.get_ticks_msec()
 	_setup_input()
@@ -130,9 +133,11 @@ func _ready() -> void:
 	_load_deck()
 	_run_splash()
 
+const DEMO_DECK_PATH := "res://data_demo/demo_deck.json"   # small judge excerpt, ships only in the web build
 func _load_deck() -> void:
-	if not FileAccess.file_exists(DECK_PATH): return
-	var d = JSON.parse_string(FileAccess.get_file_as_string(DECK_PATH))
+	var path := DECK_PATH if FileAccess.file_exists(DECK_PATH) else DEMO_DECK_PATH
+	if not FileAccess.file_exists(path): return
+	var d = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if d is Dictionary and d.has("cards"): deck = d["cards"]
 
 func _deck_pool() -> Array:
@@ -161,6 +166,8 @@ func _unhandled_input(e: InputEvent) -> void:
 	idle = 0.0
 	if state == State.SPLASH:
 		_show_title(); return
+	if state == State.BUMPER:
+		_end_bumper(); return
 	if state == State.RESULTS and not results_ready: return
 	if state == State.TITLE or state == State.RESULTS:
 		if e.is_action("start2"): _start_round(2)
@@ -295,7 +302,7 @@ func _build_title() -> void:
 	_place(btn_1p, title_layer, Vector2(680, 330))
 	_place(btn_2p, title_layer, Vector2(680, 485))
 	var keys := _label(26, Color(1, 1, 1, 0.65), 4)
-	keys.text = "Enter = 1 Player   ·   2 = Versus\nP1: A / D     P2: ← / →"
+	keys.text = "Enter = 1 Player   ·   2 = Versus\nP1: A / D     P2: LEFT / RIGHT"
 	keys.size = Vector2(560, 80)
 	_place(keys, title_layer, Vector2(680, 630))
 	btn_deck = _button(Color("2a4d8f"), 560, 70, 32)
@@ -362,7 +369,7 @@ func _build_game() -> void:
 		root.add_theme_stylebox_override("panel", ps)
 		root.custom_minimum_size = Vector2(800, 0)
 		var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 10); root.add_child(v)
-		var head := _label(40, Color.WHITE); head.text = "PLAYER %d   ·   %s" % [p + 1, "A / D" if p == 0 else "← / →"]
+		var head := _label(40, Color.WHITE); head.text = "PLAYER %d   ·   %s" % [p + 1, "A / D" if p == 0 else "LEFT / RIGHT"]
 		var sc := _label(80, Color.WHITE, 10)
 		var row := HBoxContainer.new(); row.alignment = BoxContainer.ALIGNMENT_CENTER; row.add_theme_constant_override("separation", 24)
 		var ba := _button(col.lightened(0.1), 340, 120, 40); var bb := _button(col.darkened(0.25), 340, 120, 40)
@@ -440,6 +447,7 @@ func _run_splash() -> void:
 	var big: Control = splash_layer.get_node("big")
 	pres.visible = true; big.visible = false; pres.modulate.a = 0.0
 	var t := create_tween(); t.tween_property(pres, "modulate:a", 1.0, 0.6)
+	_play(["sfx_hh_sting"])   # Hoopla Hoorah logo stinger (Suno)
 	await get_tree().create_timer(2.2).timeout
 	if state != State.SPLASH: return
 	pres.visible = false; big.visible = true; big.modulate.a = 0.0
@@ -472,7 +480,7 @@ func _update_deck_btn() -> void:
 	if deck.is_empty():
 		btn_deck.text = "CALLS: PRACTICE (no match data)"
 	else:
-		btn_deck.text = "REAL CLOUD9 CALLS: %s  ⟳" % DECK_MODES[deck_mode]
+		btn_deck.text = "REAL CLOUD9 CALLS: %s" % DECK_MODES[deck_mode]
 
 func _start_round(n: int) -> void:
 	if state == State.COUNTDOWN: return
@@ -491,7 +499,7 @@ func _start_round(n: int) -> void:
 		panels[p]["stamp"].visible = false
 	card.visible = false
 	clock_lbl.text = ""
-	caller_voice = "f" if randi() % 2 == 1 else "m"
+	caller_voice = "m" if caller_voice == "f" else "f"   # hosts take turns, so every player sees both Callers
 	caller_img.texture = tex["caller_f"] if caller_voice == "f" else tex["caller_m"]
 	_log("visual", "Round host", "female Caller" if caller_voice == "f" else "male Caller", "Caller")
 	_say(caller_bubble, "Get ready to CALL IT!" if players == 1 else "Two callers. One truth. Lock in secret!")
@@ -509,6 +517,10 @@ func _start_round(n: int) -> void:
 func _next_call() -> void:
 	state = State.CALLING
 	round_no += 1
+	if round_no > 1:   # the two Callers trade off card by card; face and voice switch together
+		caller_voice = "m" if caller_voice == "f" else "f"
+		caller_img.texture = tex["caller_f"] if caller_voice == "f" else tex["caller_m"]
+		_log("visual", "Card host", "female Caller" if caller_voice == "f" else "male Caller", "Caller")
 	var pool := _deck_pool()
 	card_data = {}
 	if pool.size() > 0:
@@ -559,7 +571,7 @@ func _lock(p: int, choice: int) -> void:
 		pick[0] = choice
 		_reveal(); return
 	pick[p] = choice
-	panels[p]["status"].text = "LOCKED IN ✓"
+	panels[p]["status"].text = "LOCKED IN!"
 	_play(["sfx_lock_in"])
 	if pick[0] == -1 or pick[1] == -1: _play(["caller_lock_p%d" % (p + 1)], caller_voice)
 	panels[p]["a"].disabled = true; panels[p]["b"].disabled = true
@@ -706,10 +718,16 @@ func _end_round() -> void:
 	while _vo and _vo.playing: await get_tree().process_frame
 	if state != State.RESULTS: return
 	_music_to("music_results")
+	_outro_after_results()
 	_log("visual", "Results title", res_title.text + " | " + res_sub.text)
 	_log("visual", "Confetti", "300 particles")
 	if auto:
 		await get_tree().create_timer(4.0).timeout
+		auto_rounds += 1
+		if auto_rounds < 2:   # bots play two rounds back to back (checks hosts alternate)
+			_log("input", "Play again", "autoplay", "bots")
+			_start_round(2)
+			return
 		_log("system", "Log end")
 		_write_log()
 		get_tree().quit()
@@ -860,7 +878,7 @@ func _process(delta: float) -> void:
 		if idle > 30.0: _run_splash()   # attract loop
 	if state == State.RESULTS:
 		idle += delta
-		if idle > 25.0: _show_title()
+		if idle > 20.0: _play_bumper()   # results -> Hoopla Hoorah video bumper -> title
 	if state != State.CALLING and state != State.REVEAL: return
 	for p in players:
 		shown[p] = move_toward(shown[p], score[p], max(delta * 1200.0, (score[p] - shown[p]) * delta * 8.0))
@@ -909,6 +927,7 @@ func _leaderboard_text(with_header := true) -> String:
 
 # ---------- playtest telemetry + autoplay (drop an empty file at res://data_local/autoplay.flag to enable) ----------
 var auto := false
+var auto_rounds := 0
 var _log_rows: Array = []
 var _t0 := 0
 var _call_t0 := 0
@@ -942,3 +961,37 @@ func _bot_one(p: int, this_call: int) -> void:
 	var choice := fav if randf() < 0.65 else 1 - fav
 	_log("input", "Player %d locks" % (p + 1), "%s (%d%% odds) after %.2fs" % [current[1 + choice], int(round(_chance(choice) * 100)), (Time.get_ticks_msec() - _call_t0) / 1000.0], "P%d" % (p + 1))
 	_lock(p, choice)
+
+
+# ---------- Hoopla Hoorah video bumper (after results, before the attract loop) ----------
+var _bumper: VideoStreamPlayer
+func _play_bumper() -> void:
+	if state != State.RESULTS: return
+	var vs = load("res://video/hh_bumper.ogv")
+	if vs == null or auto:
+		_show_title(); return
+	state = State.BUMPER
+	if _music: _music.stop()
+	if not _bumper:
+		_bumper = VideoStreamPlayer.new()
+		_bumper.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_bumper.expand = true
+		var black := ColorRect.new(); black.color = Color.BLACK; black.set_anchors_preset(Control.PRESET_FULL_RECT)
+		black.name = "bumper_bg"; add_child(black); black.add_child(_bumper)
+		_bumper.finished.connect(_end_bumper)
+	_bumper.get_parent().visible = true
+	_bumper.stream = vs
+	_bumper.play()
+	_log("screen", "Hoopla Hoorah bumper")
+func _end_bumper() -> void:
+	if state != State.BUMPER: return
+	if _bumper:
+		_bumper.stop(); _bumper.get_parent().visible = false
+	_show_title()
+
+# After the results jingle, a looping outro bed keeps the audio alive until the bumper or the next round.
+func _outro_after_results() -> void:
+	if not _music: return
+	await _music.finished
+	if state == State.RESULTS:
+		_music_to("music_outro")
