@@ -254,11 +254,11 @@ func _place(n: Control, parent: Control, pos: Vector2) -> void:
 	n.position = pos
 
 func _ip_label(parent: Control) -> void:
-	var ip := _label(18, Color(1, 1, 1, 0.55), 2)
+	var ip := _label(28, Color(1, 1, 1, 0.55), 2)
 	ip.text = IP_BLOCK
 	ip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	ip.size = Vector2(1700, 50)
-	_place(ip, parent, Vector2(110, 1025))
+	ip.size = Vector2(1700, 124)
+	_place(ip, parent, Vector2(110, 954))
 
 func _build_splash() -> void:
 	splash_layer = _layer()
@@ -277,13 +277,13 @@ func _build_splash() -> void:
 	_place(logo, big, Vector2(960 - logo.size.x / 2, 20))
 	var tag := _label(40, Color.WHITE); tag.text = "Sign it before it happens."; tag.size = Vector2(1920, 60)
 	_place(tag, big, Vector2(0, 295))
-	var hype := _img("hype_m", 600); _place(hype, big, Vector2(150, 390))
-	var caller := _img("caller_m", 680); _place(caller, big, Vector2(960 - caller.size.x / 2, 340))
-	var arch := _img("archivist_m", 600); _place(arch, big, Vector2(1770 - arch.size.x, 390))
+	var hype := _img("hype_m", 500); _place(hype, big, Vector2(150, 400))
+	var caller := _img("caller_m", 560); _place(caller, big, Vector2(960 - caller.size.x / 2, 350))
+	var arch := _img("archivist_m", 500); _place(arch, big, Vector2(1770 - arch.size.x, 400))
 	for pair in [[hype, "THE HYPE MAN"], [caller, "THE CALLER"], [arch, "THE ARCHIVIST"]]:
 		var nm := _label(34, GOLD); nm.text = pair[1]; nm.size = Vector2(500, 40)
 		var img: Control = pair[0]
-		_place(nm, big, Vector2(img.position.x + img.size.x / 2 - 250, 980))
+		_place(nm, big, Vector2(img.position.x + img.size.x / 2 - 250, 912))
 	_ip_label(big)
 	big.visible = false
 
@@ -301,29 +301,32 @@ func _build_title() -> void:
 	btn_2p.pressed.connect(func(): _start_round(2))
 	_place(btn_1p, title_layer, Vector2(680, 330))
 	_place(btn_2p, title_layer, Vector2(680, 485))
-	var keys := _label(26, Color(1, 1, 1, 0.65), 4)
+	var keys := _label(28, Color(1, 1, 1, 0.65), 4)
 	keys.text = "Enter = 1 Player   ·   2 = Versus\nP1: A / D     P2: LEFT / RIGHT"
 	keys.size = Vector2(560, 80)
 	_place(keys, title_layer, Vector2(680, 630))
 	btn_deck = _button(Color("2a4d8f"), 560, 70, 32)
 	btn_deck.pressed.connect(_cycle_deck)
 	_place(btn_deck, title_layer, Vector2(680, 720))
-	board_lbl = _label(32, GOLD, 6); board_lbl.size = Vector2(560, 220)
-	_place(board_lbl, title_layer, Vector2(680, 795))
+	board_lbl = _label(28, GOLD, 4); board_lbl.size = Vector2(560, 160)
+	_place(board_lbl, title_layer, Vector2(680, 792))
 	# Big QR, scannable from across the booth.
+	var arch := _img("archivist_f", 330); _place(arch, title_layer, Vector2(1256, 640))
 	var qr_card := PanelContainer.new()
 	var qs := StyleBoxFlat.new(); qs.bg_color = Color.WHITE; qs.set_corner_radius_all(24)
 	qs.content_margin_left = 22; qs.content_margin_right = 22; qs.content_margin_top = 22; qs.content_margin_bottom = 16
 	qs.shadow_color = Color(CYAN, 0.5); qs.shadow_size = 30
 	qr_card.add_theme_stylebox_override("panel", qs)
 	var qv := VBoxContainer.new(); qr_card.add_child(qv)
+	var qr_x := arch.position.x + arch.size.x + 20.0
+	# Leave room for the Archivist, card shadow, and right screen edge.
+	var qr_size := minf(440.0, 1920.0 - qr_x - 94.0)
 	var qr := TextureRect.new(); qr.texture = tex["qr_site"]; qr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	qr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED; qr.custom_minimum_size = Vector2(440, 440)
+	qr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED; qr.custom_minimum_size = Vector2(qr_size, qr_size)
 	qv.add_child(qr)
 	var ql := _label(32, Color("10203a"), 0); ql.text = "Scan to call it at home\n" + SITE
 	qv.add_child(ql)
-	_place(qr_card, title_layer, Vector2(1360, 330))
-	var arch := _img("archivist_f", 330); _place(arch, title_layer, Vector2(1130, 690))
+	_place(qr_card, title_layer, Vector2(qr_x, 330))
 	_ip_label(title_layer)
 
 func _build_game() -> void:
@@ -394,7 +397,7 @@ func _build_game() -> void:
 	hype_img = _img("hype_m", 420); _place(hype_img, game_layer, Vector2(1960, 120))
 	hype_bubble = _bubble(30); hype_bubble.size = Vector2(420, 0); _place(hype_bubble, game_layer, Vector2(1460, 70))
 	arch_img = _img("archivist_m", 330); _place(arch_img, game_layer, Vector2(1580, 1100))
-	arch_bubble = _bubble(26); arch_bubble.size = Vector2(340, 0); _place(arch_bubble, game_layer, Vector2(1240, 860))
+	arch_bubble = _bubble(28); arch_bubble.size = Vector2(340, 0); _place(arch_bubble, game_layer, Vector2(1240, 860))
 
 func _build_results() -> void:
 	results_layer = _layer()
@@ -678,6 +681,8 @@ func _end_round() -> void:
 	if _music: create_tween().tween_property(_music, "volume_db", -40.0, 0.8)
 	if sfx.has("called") and sfx["called"].playing: create_tween().tween_property(sfx["called"], "volume_db", -40.0, 0.4)
 	_sfx("tick", 0.8)
+	_play(["caller_time"], caller_voice)
+	_play(["sfx_buzzer"])
 	await _flash("TIME!", RED, 1.2)
 	if sfx.has("called"): sfx["called"].stop(); sfx["called"].volume_db = 0.0
 	if _music: _music.stop(); _music.volume_db = -8.0
