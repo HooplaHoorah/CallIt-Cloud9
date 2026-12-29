@@ -102,6 +102,7 @@ var res_title: Label
 var res_sub: Label
 var res_board: Label
 var res_again: Button
+var award_cards: Array = []
 
 func _ready() -> void:
 	randomize()
@@ -111,7 +112,7 @@ func _ready() -> void:
 	auto = FileAccess.file_exists("res://data_local/autoplay.flag")
 	_t0 = Time.get_ticks_msec()
 	_setup_input()
-	for k in ["caller_m", "caller_f", "hype_m", "hype_f", "archivist_m", "archivist_f", "qr_site", "callit_wordmark", "hh_logo_square"]:
+	for k in ["caller_m", "caller_f", "hype_m", "hype_f", "archivist_m", "archivist_f", "qr_site", "callit_wordmark", "hh_logo_square", "award_icon_oracle", "award_icon_alltalk"]:
 		tex[k] = load("res://art/%s.png" % k)
 	var bg := ColorRect.new()
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -402,10 +403,10 @@ func _build_game() -> void:
 func _build_results() -> void:
 	results_layer = _layer()
 	res_title = _label(150, GOLD, 20); res_title.size = Vector2(1920, 180)
-	_place(res_title, results_layer, Vector2(0, 40))
+	_place(res_title, results_layer, Vector2(0, 0))
 	res_sub = _label(52, Color.WHITE, 8); res_sub.size = Vector2(1920, 140)
-	_place(res_sub, results_layer, Vector2(0, 220))
-	var arch := _img("archivist_f", 560); _place(arch, results_layer, Vector2(80, 400))
+	_place(res_sub, results_layer, Vector2(0, 180))
+	var arch := _img("archivist_f", 430); _place(arch, results_layer, Vector2(45, 435))
 	res_board = _label(42, GOLD, 6); res_board.size = Vector2(620, 380)
 	_place(res_board, results_layer, Vector2(650, 400))
 	var qr_card := PanelContainer.new()
@@ -417,10 +418,138 @@ func _build_results() -> void:
 	qr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED; qr.custom_minimum_size = Vector2(340, 340); qv.add_child(qr)
 	var ql := _label(28, Color("10203a"), 0); ql.text = "Get the card game\n" + SITE; qv.add_child(ql)
 	_place(qr_card, results_layer, Vector2(1400, 400))
-	res_again = _button(Color("1fa855"), 560, 120, 50); res_again.text = "PLAY AGAIN"
+	# Reuse two print-ratio award cards for every results screen.
+	for i in 2:
+		var award_card := _build_award_card()
+		results_layer.add_child(award_card["root"])
+		award_cards.append(award_card)
+	res_again = _button(Color("1fa855"), 560, 70, 38); res_again.text = "PLAY AGAIN"
 	res_again.pressed.connect(func(): _start_round(players))
-	_place(res_again, results_layer, Vector2(680, 820))
+	_place(res_again, results_layer, Vector2(680, 870))
 	_ip_label(results_layer)
+
+func _build_award_card() -> Dictionary:
+	var card_root := Control.new()
+	card_root.custom_minimum_size = Vector2(380, 518)
+	card_root.size = card_root.custom_minimum_size
+	card_root.pivot_offset = card_root.size / 2.0
+	card_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var outer := Panel.new()
+	outer.size = card_root.size
+	var outer_style := StyleBoxFlat.new()
+	outer_style.bg_color = Color("10203A")
+	outer_style.set_corner_radius_all(22)
+	outer.add_theme_stylebox_override("panel", outer_style)
+	card_root.add_child(outer)
+	var back := Panel.new()
+	back.position = Vector2(6, 6); back.size = card_root.size - Vector2(12, 12)
+	var back_style := StyleBoxFlat.new()
+	back_style.bg_color = Color("10203A"); back_style.border_color = CYAN
+	back_style.set_border_width_all(2); back_style.set_corner_radius_all(18)
+	back.add_theme_stylebox_override("panel", back_style)
+	card_root.add_child(back)
+	var back_center := CenterContainer.new()
+	back_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	back.add_child(back_center)
+	var back_stack := VBoxContainer.new(); back_stack.alignment = BoxContainer.ALIGNMENT_CENTER
+	back_stack.add_theme_constant_override("separation", 8); back_center.add_child(back_stack)
+	var wordmark := TextureRect.new(); wordmark.texture = tex["callit_wordmark"]
+	wordmark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	wordmark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	wordmark.custom_minimum_size = Vector2(220, 100); back_stack.add_child(wordmark)
+	var back_label := _label(28, Color.WHITE, 0); back_label.text = "BOOTH EDITION"
+	back_stack.add_child(back_label)
+	var face := Panel.new()
+	face.position = Vector2(6, 6); face.size = card_root.size - Vector2(12, 12)
+	var face_style := StyleBoxFlat.new()
+	face_style.bg_color = Color("F6ECD2"); face_style.border_color = CYAN
+	face_style.set_border_width_all(2); face_style.set_corner_radius_all(18)
+	face.add_theme_stylebox_override("panel", face_style)
+	card_root.add_child(face)
+	var content := VBoxContainer.new()
+	content.position = Vector2(8, 5); content.size = face.size - Vector2(16, 10)
+	content.add_theme_constant_override("separation", 0)
+	face.add_child(content)
+	var ink := Color("1B2B27")
+	var tag := _label(28, Color.WHITE, 0); tag.text = "AWARD"
+	tag.custom_minimum_size = Vector2(0, 34)
+	var tag_style := StyleBoxFlat.new(); tag_style.bg_color = ink; tag_style.set_corner_radius_all(16)
+	tag.add_theme_stylebox_override("normal", tag_style); content.add_child(tag)
+	var icon := TextureRect.new(); icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size = Vector2(170, 170); content.add_child(icon)
+	var title := _label(44, ink, 0); title.custom_minimum_size = Vector2(0, 54); content.add_child(title)
+	var description := _label(28, ink, 0); description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	description.custom_minimum_size = Vector2(0, 68); content.add_child(description)
+	var recipient := _label(28, ink, 0); recipient.custom_minimum_size = Vector2(0, 38); content.add_child(recipient)
+	var date := _label(28, ink, 0); date.custom_minimum_size = Vector2(0, 38); content.add_child(date)
+	var spacer := Control.new(); spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL; content.add_child(spacer)
+	var footer := HBoxContainer.new(); footer.custom_minimum_size = Vector2(0, 32)
+	var footer_left := _label(20, ink, 0); footer_left.text = "CALL-IT! BOOTH EDITION"
+	footer_left.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT; footer_left.custom_minimum_size = Vector2(250, 32)
+	var footer_right := _label(22, ink, 0); footer_right.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	footer_right.custom_minimum_size = Vector2(98, 32)
+	footer.add_child(footer_left); footer.add_child(footer_right); content.add_child(footer)
+	var stamp := _label(48, GREEN, 0)
+	stamp.size = Vector2(300, 84); stamp.position = Vector2((face.size.x - stamp.size.x) / 2.0, 92)   # across the icon, like a rubber stamp, leaving the text readable
+	stamp.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; stamp.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	stamp.pivot_offset = stamp.size / 2.0; stamp.rotation = deg_to_rad(-12.0); stamp.modulate.a = 0.85; stamp.visible = false
+	var stamp_style := StyleBoxFlat.new(); stamp_style.bg_color = Color("F6ECD2", 0.82)   # paper behind the ink keeps the word readable over the icon
+	stamp_style.border_color = GREEN; stamp_style.set_border_width_all(6); stamp_style.set_corner_radius_all(12)
+	stamp.add_theme_stylebox_override("normal", stamp_style); face.add_child(stamp)
+	back.visible = true; face.visible = false; card_root.visible = false
+	return {"root": card_root, "back": back, "face": face, "icon": icon, "title": title, "description": description, "stamp": stamp, "stamp_style": stamp_style, "recipient": recipient, "date": date, "footer": footer_right}
+
+func _configure_award_card(award_card: Dictionary, award: String, score_value: int, player: int, date_text: String, stamp_text: String, stamp_color: Color, base_position: Vector2) -> void:
+	award_card["icon"].texture = tex["award_icon_oracle" if award == "THE ORACLE" else "award_icon_alltalk"]
+	award_card["title"].text = award
+	award_card["description"].text = "Most Calls right." if award == "THE ORACLE" else "The boldest Call\nthat missed."
+	award_card["recipient"].text = "AWARDED: PLAYER %d" % (player + 1)
+	award_card["recipient"].horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	award_card["date"].text = "DATE: " + date_text
+	award_card["date"].horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	award_card["footer"].text = "%d PTS" % score_value
+	award_card["stamp"].text = stamp_text
+	award_card["stamp"].add_theme_color_override("font_color", stamp_color)
+	award_card["stamp_style"].border_color = stamp_color
+	award_card["stamp"].visible = stamp_text != ""
+	award_card["stamp"].scale = Vector2.ONE
+	award_card["back"].visible = true; award_card["face"].visible = false
+	award_card["base_position"] = base_position
+	award_card["root"].position = base_position + Vector2(0, 720)
+	award_card["root"].scale = Vector2.ONE
+	award_card["root"].modulate = Color(1, 1, 1, 0)
+	award_card["root"].visible = true
+
+func _animate_award_cards(cards: Array) -> void:
+	_log("visual", "Award cards deal", "%d card(s)" % cards.size(), "", 0.3)
+	var deal := create_tween().set_parallel()
+	for award_card in cards:
+		var root: Control = award_card["root"]
+		deal.tween_property(root, "position:y", award_card["base_position"].y, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		deal.tween_property(root, "modulate:a", 1.0, 0.3)
+	await deal.finished
+	_log("visual", "Award cards flip", "%d card(s)" % cards.size(), "", 0.35)
+	var flip_out := create_tween().set_parallel()
+	for award_card in cards: flip_out.tween_property(award_card["root"], "scale:x", 0.0, 0.175)
+	await flip_out.finished
+	for i in cards.size():
+		var award_card: Dictionary = cards[i]
+		award_card["back"].visible = false; award_card["face"].visible = true
+		_log("visual", "Award card stamp", award_card["stamp"].text if award_card["stamp"].visible else "No stamp", "P%d" % (i + 1))
+	var flip_in := create_tween().set_parallel()
+	for award_card in cards: flip_in.tween_property(award_card["root"], "scale:x", 1.0, 0.175)
+	await flip_in.finished
+	var stamped := []
+	for award_card in cards:
+		if award_card["stamp"].visible:
+			award_card["stamp"].scale = Vector2(1.6, 1.6)
+			stamped.append(award_card["stamp"])
+	if not stamped.is_empty():
+		_play(["sfx_stamp_slam"])
+		var slam := create_tween().set_parallel()
+		for stamp in stamped: slam.tween_property(stamp, "scale", Vector2.ONE, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		await slam.finished
 
 func _build_overlay() -> void:
 	reveal_lbl = _label(190, Color.WHITE, 26)
@@ -489,6 +618,13 @@ func _start_round(n: int) -> void:
 	if state == State.COUNTDOWN: return
 	players = n
 	state = State.COUNTDOWN
+	for award_card in award_cards:
+		award_card["root"].visible = false
+		award_card["root"].scale = Vector2.ONE
+		award_card["root"].modulate = Color.WHITE
+		award_card["back"].visible = true; award_card["face"].visible = false
+		award_card["stamp"].visible = false
+		award_card["stamp"].scale = Vector2.ONE
 	round_no = 0
 	_log("screen", "Round start / countdown", "%d player(s)" % n)
 	used = {}
@@ -709,14 +845,42 @@ func _end_round() -> void:
 			res_title.add_theme_color_override("font_color", BLUE.lightened(0.3) if w == 0 else RED.lightened(0.2))
 			res_sub.text = "%d  –  %d\nPlayer %d takes home the All Talk Award." % [score[0], score[1], 2 - w]
 	res_board.text = "HALL OF RECORDS\n" + _leaderboard_text(false)
+	res_board.visible = false   # Cards use the Hall of Records' center area.
+	res_again.disabled = true
+	var date_info: Dictionary = Time.get_date_dict_from_system()
+	var month_names := ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+	var award_date := "%s %02d %d" % [month_names[date_info["month"] - 1], date_info["day"], date_info["year"]]
+	var award_positions := [Vector2(550, 330), Vector2(950, 330)]
+	if players == 1: award_positions[0] = Vector2(750, 330)
+	var active_awards := []
+	for p in players:
+		var award := "THE ORACLE"
+		var stamp_text := ""
+		var stamp_color: Color = Color("2E9E4F")
+		if players == 1:
+			if score[0] == 0:
+				award = "ALL TALK"; stamp_text = "ALL TALK"; stamp_color = Color("D63A3A")
+			elif res_title.text == "THE ORACLE!":
+				stamp_text = "CALLED IT"
+		elif score[0] == score[1]:
+			stamp_text = "DEAD EVEN"; stamp_color = Color("D63A3A")
+		elif p == (0 if score[0] > score[1] else 1):
+			stamp_text = "CALLED IT"
+		else:
+			award = "ALL TALK"; stamp_text = "ALL TALK"; stamp_color = Color("D63A3A")
+		var award_card: Dictionary = award_cards[p]
+		_configure_award_card(award_card, award, score[p], p, award_date, stamp_text, stamp_color, award_positions[p])
+		active_awards.append(award_card)
 	# Beat 2: fanfare + confetti with the title. Beat 3: one award line. Beat 4: results music.
 	_play(["sfx_results_fanfare"])
 	res_again.text = "PLAY AGAIN"
 	confetti.position = size / 2
 	confetti.amount = 300
 	confetti.restart()
+	_animate_award_cards(active_awards)
 	await get_tree().create_timer(1.4).timeout
 	results_ready = true
+	res_again.disabled = false
 	await get_tree().create_timer(1.0).timeout   # award line lands on the fanfare's tail, not over its peak
 	if state != State.RESULTS: return
 	_play(["arch_oracle"] if res_title.text.contains("ORACLE") else ["arch_alltalk_award"] if res_title.text.contains("ALL TALK") else ["arch_tie"] if res_title.text.contains("DEAD EVEN") else ["hype_again"])
