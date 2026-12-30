@@ -636,7 +636,7 @@ func _build_sound_toggle() -> void:
 
 func _build_results() -> void:
 	results_layer = _layer()
-	res_title = _label(150, GOLD, 20); res_title.size = Vector2(1920, 180)
+	res_title = _label(112, GOLD, 18); res_title.size = Vector2(1920, 180)   # long titles stay clear of the SOUND button
 	_place(res_title, results_layer, Vector2(0, 0))
 	res_sub = _label(52, Color.WHITE, 8); res_sub.size = Vector2(1920, 140)
 	_place(res_sub, results_layer, Vector2(0, 180))
@@ -1268,6 +1268,7 @@ func _end_round() -> void:
 	if generation != _round_generation: return
 	_log("screen", "Results screen")
 	_show_only(results_layer)
+	if demo_banner: demo_banner.visible = false   # results footer needs the bottom edge
 	var board := _load_board()
 	_queue_initials(board)
 	res_title.add_theme_color_override("font_color", GOLD)
